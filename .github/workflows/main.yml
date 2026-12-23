@@ -1,0 +1,34 @@
+name: AYC Engine 24/7
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # كل 30 دقيقة (§8) — قد يتأخر GitHub دقائق تحت الضغط
+  workflow_dispatch: {}
+
+concurrency:
+  group: ayc-engine
+  cancel-in-progress: false  # منع تشغيل المهمة نفسها مرتين (§8 Idempotency)
+
+permissions:
+  contents: read
+
+jobs:
+  run-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25      # هامش أمان قبل الدورة التالية
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run AYC engine
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: llama-3.1-8b-instant
+          REDDIT_CONTACT: ${{ secrets.REDDIT_CONTACT }}
+        run: python engine.py
