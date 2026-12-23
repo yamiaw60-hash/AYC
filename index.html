@@ -1117,9 +1117,9 @@ function globe(){
   blobs.forEach(function(b){for(var k=0;k<26;k++){var x=b[0]+(R()-.5)*2*b[2],y=b[1]+(R()-.5)*2*b[3];dots+='<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="1.4" fill="#f6d878" opacity="'+(0.4+R()*0.6).toFixed(2)+'"/>';}});
   return '<div class="globe"><svg viewBox="0 0 280 200">'+dots+"</svg></div>";
 }
-function worldMap(){
-  var R=rnd(11),dots="",blobs=[[60,60,30,20],[85,120,14,22],[150,50,22,14],[155,95,16,24],[210,60,34,22],[230,130,14,10]];
-  blobs.forEach(function(b){for(var k=0;k<40;k++){var x=b[0]+(R(
+window.AYC.worldMap = function(){ return '<svg viewBox="0 0 280 140"></svg>'; };
+})();
+</script>
 <script src="sections.js"></script>
 <script src="app.js"></script>
 </body>
