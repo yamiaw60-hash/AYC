@@ -1117,10 +1117,254 @@ function globe(){
   blobs.forEach(function(b){for(var k=0;k<26;k++){var x=b[0]+(R()-.5)*2*b[2],y=b[1]+(R()-.5)*2*b[3];dots+='<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="1.4" fill="#f6d878" opacity="'+(0.4+R()*0.6).toFixed(2)+'"/>';}});
   return '<div class="globe"><svg viewBox="0 0 280 200">'+dots+"</svg></div>";
 }
-window.AYC.worldMap = function(){ return '<svg viewBox="0 0 280 140"></svg>'; };
+/* ═══ EVENT BUS ═══ */
+var _ev={};
+function on(ev,fn){(_ev[ev]=_ev[ev]||[]).push(fn);return fn;}
+function off(ev,fn){_ev[ev]=(_ev[ev]||[]).filter(function(f){return f!==fn;});}
+function emit(ev,data){(_ev[ev]||[]).forEach(function(f){try{f(data);}catch(e){}});}
+
+/* ═══ LANGUAGE ═══ */
+lang=function(){try{var s=localStorage.getItem("ayc.lang")||localStorage.getItem("aycx-lang");if(s)return s;}catch(e){}return (D.documentElement.lang==="ar")?"ar":"en";};
+function applyLang(){var l=lang();D.documentElement.lang=l;D.documentElement.dir=l==="ar"?"rtl":"ltr";var b=$("#langBtn");if(b)b.textContent=l==="ar"?"EN":"ع";paintNav();updateSync();updateBackup();updateLive();}
+function setLang(l){try{localStorage.setItem("ayc.lang",l);localStorage.setItem("aycx-lang",l);}catch(e){}applyLang();if(current)refresh();toast(l==="ar"?"🌐 تم التعريب":"🌐 English","ok");}
+try{var _al=localStorage.getItem("ayc.lang")||localStorage.getItem("aycx-lang");if(_al){localStorage.setItem("ayc.lang",_al);localStorage.setItem("aycx-lang",_al);}}catch(e){}
+
+/* ═══ SAFE SPARK + REAL WORLD MAP ═══ */
+var _spark0=spark;
+spark=function(v,c,w,h){if(!v||v.length<2)v=[0,0];return _spark0(v,c,w,h);};
+function worldMap(){
+  var R=rnd(11),dots="",blobs=[[48,42,20,14],[70,86,10,16],[128,38,16,10],[132,70,12,18],[176,42,26,16],[196,96,10,8],[236,52,14,10]];
+  blobs.forEach(function(b){for(var k=0;k<34;k++){var x=b[0]+(R()-.5)*2*b[2],y=b[1]+(R()-.5)*2*b[3];dots+='<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="1.3" fill="#f6d878" opacity="'+(0.3+R()*0.7).toFixed(2)+'"/>';}});
+  [[52,44,"#2fd07c"],[132,40,"#d4a437"],[182,46,"#ffb020"],[238,56,"#3aa0ff"]].forEach(function(h){dots+='<circle cx="'+h[0]+'" cy="'+h[1]+'" r="4" fill="'+h[2]+'" opacity=".85"><animate attributeName="r" values="3;6;3" dur="2.6s" repeatCount="indefinite"/></circle>';});
+  return '<svg class="map-dots" viewBox="0 0 280 140" style="width:100%;height:auto">'+dots+'</svg>';
+}
+
+/* ═══ UNIVERSAL SEARCH ═══ */
+var _lastQ="";
+function searchAll(q){
+  q=String(q||"").trim().toLowerCase();_lastQ=q;
+  var s=db(),out={clients:[],opportunities:[],sources:[],projects:[],deals:[],payments:[],answers:[]};
+  if(!q)return out;
+  var has=function(t){return q.indexOf(t)>-1;};
+  if(has("ذروة")||has("peak"))out.answers.push(i("Today's peak: 14:00–17:00 UTC · tomorrow "+s.forecast.peak+" ("+s.forecast.confidence+"% confidence)","ذروة اليوم: 14:00–17:00 UTC · الغد "+s.forecast.peak+" (ثقة "+s.forecast.confidence+"٪)"));
+  if(has("كم")||has("how many"))out.answers.push(i("Discovered today: "+nf(s.stats.potential)+" · qualified "+nf(s.stats.qualified),"المكتشف اليوم: "+nf(s.stats.potential)+" · المؤهل "+nf(s.stats.qualified)));
+  var cl=s.clients.slice();
+  if(has("أمريكي")||has("american")||q==="us")cl=cl.filter(function(c){return c.country==="US";});
+  if(has("طويل")||has("long"))cl=cl.filter(function(c){return /Long|Cinematic|Documentary|Course/.test(c.video+c.service);});
+  if(has("دولار")||has("usd"))cl=cl.filter(function(c){return c.currency==="USD";});
+  if(has("ميزانية")||has("budget"))cl=cl.filter(function(c){return c.budgetDeclared;});
+  if(has("عاد")||has("repeat"))cl=cl.filter(function(c){return c.repeat>=75;});
+  if(has("15")||has("ربع"))cl=cl.filter(function(c){return (now()-c.posted)<=15*60000;});
+  if(has("أفضل")||has("best")||has("top"))cl=cl.sort(function(a,b){return b.score-a.score;});
+  var m=q.match(/(\d{2,4})/);if(m&&(has("أفضل")||has("top")))cl=cl.slice(0,parseInt(m[1],10));
+  if(cl.length!==s.clients.length||has("أفضل")||has("best")||has("top")||has("عميل")||has("client"))out.clients=cl.slice(0,60);
+  else out.clients=s.clients.filter(function(c){return (c.name+c.company+c.countryName+c.service+c.status).toLowerCase().indexOf(q)>-1;}).slice(0,40);
+  out.opportunities=s.opportunities.filter(function(o){return (o.title+o.country+o.service+o.stage).toLowerCase().indexOf(q)>-1;}).slice(0,30);
+  out.sources=s.sources.filter(function(x){return (x.name+x.type+x.country).toLowerCase().indexOf(q)>-1;});
+  out.projects=s.projects.filter(function(x){return (x.title+x.client+x.stage).toLowerCase().indexOf(q)>-1;});
+  out.deals=s.deals.filter(function(x){return (x.client+x.stage).toLowerCase().indexOf(q)>-1;});
+  out.payments=s.payments.filter(function(x){return (x.client+x.project+x.status+x.cur).toLowerCase().indexOf(q)>-1;});
+  return out;
+}
+function searchRender(){
+  var r=searchAll(_lastQ),h='<div class="card"><div class="card-h"><h3>'+icon("search")+" "+i("Universal Search","البحث الشامل")+'</h3><span class="badge gold">'+esc(_lastQ||"—")+'</span></div>';
+  h+='<div class="row">'+["أفضل 100 فرصة","عملاء أمريكيون","ميزانية معلنة","دولار","ذروة أمس","repeat"].map(function(q){return '<button class="chip" data-q="'+esc(q)+'">'+esc(q)+"</button>";}).join("")+"</div></div>";
+  r.answers.forEach(function(a){h+='<div class="note ok">'+esc(a)+"</div>";});
+  function tbl(title,rows,cols,fn){if(!rows.length)return "";var t='<div class="card"><div class="card-h"><h3>'+title+'</h3><span class="badge">'+rows.length+"</span></div><div class=\"table-wrap\"><table><tr>"+cols.map(function(c){return "<th>"+c+"</th>";}).join("")+"</tr>";rows.forEach(function(x){t+="<tr>"+fn(x).map(function(c){return "<td>"+c+"</td>";}).join("")+"</tr>";});return t+"</table></div></div>";}
+  h+=tbl(i("Clients","العملاء"),r.clients,[i("Client","العميل"),i("Country","الدولة"),i("Budget","الميزانية"),i("Score","التقييم"),i("Status","الحالة")],function(c){return ['<a data-client="'+c.id+'" style="cursor:pointer">'+esc(c.name)+"</a>",esc(c.countryName),c.budgetDeclared?money(c.budget,c.currency):i("Undeclared","غير معلنة"),c.score,'<span class="badge gold">'+esc(c.status)+"</span>"];});
+  h+=tbl(i("Opportunities","الفرص"),r.opportunities,[i("Title","العنوان"),i("Value","القيمة"),i("Priority","الأولوية")],function(o){return [esc(o.title),money(o.value,o.currency),'<span class="badge '+(o.priority==="High"?"bad":o.priority==="Med"?"warn":"ok")+'">'+o.priority+"</span>"];});
+  h+=tbl(i("Sources","المصادر"),r.sources,[i("Source","المصدر"),i("Access","الوصول"),i("Status","الحالة")],function(x){return [esc(x.name),esc(x.access),'<span class="badge '+(x.status==="active"?"ok":"warn")+'">'+x.status+"</span>"];});
+  h+=tbl(i("Projects","المشاريع"),r.projects,[i("Project","المشروع"),i("Stage","المرحلة"),"%"],function(x){return [esc(x.title),esc(x.stage),x.progress+"%"];});
+  h+=tbl(i("Payments","المدفوعات"),r.payments,[i("Client","العميل"),i("Net","الصافي"),i("Status","الحالة")],function(x){return [esc(x.client),'<span class="money-in">'+money(x.net,x.cur)+"</span>",esc(x.status)];});
+  if(!r.clients.length&&!r.opportunities.length&&!r.sources.length&&!r.projects.length&&!r.payments.length&&!r.answers.length)h+='<div class="card"><div class="empty"><div class="e-icon">🔍</div><div class="e-title">'+i("No results","لا نتائج")+"</div></div></div>";
+  return h;
+}
+function openClient(id){
+  var c=db("clients").filter(function(x){return x.id===id;})[0];if(!c)return;
+  var b='<div class="row between"><span class="badge gold">'+esc(c.status)+'</span><span class="badge">'+esc(c.countryName)+" · "+esc(c.lang)+"</span></div>";
+  b+='<div class="kv"><span>'+i("Budget","الميزانية")+"</span><b>"+(c.budgetDeclared?money(c.budget,c.currency):i("Undeclared","غير معلنة"))+"</b></div>";
+  b+='<div class="kv"><span>'+i("Score","التقييم")+"</span><b>"+c.score+" / "+i("confidence","ثقة")+" "+c.confidence+"%</b></div>";
+  b+='<div class="kv"><span>'+i("Competition","المنافسة")+"</span><b>"+(c.competitionKnown?c.competition:i("Unknown","غير معروف"))+"</b></div>";
+  b+='<div class="kv"><span>'+i("Deadline","الموعد")+"</span><b>"+fmtDate(c.deadline)+"</b></div>";
+  b+='<div class="note" style="margin-top:10px"><b>'+i("Original","الأصل")+"</b><br>"+esc(c.original)+"</div>";
+  b+='<div class="note ok" style="margin-top:8px"><b>'+i("Arabic","العربية")+"</b><br>"+esc(c.translation)+"</div>";
+  b+='<div class="row" style="margin-top:12px"><button class="btn sm" data-copy="'+esc(c.original)+'">📋 '+i("Copy request","نسخ الطلب")+'</button><button class="btn sm" data-copy="'+esc(c.translation)+'">📋 '+i("Copy translation","نسخ الترجمة")+'</button><a class="btn sm" href="'+esc(c.url)+'" target="_blank" rel="noopener">↗ '+i("Source","المصدر")+'</a><button class="btn gold sm" data-select="'+c.id+'">✓ '+i("Select","اختيار")+"</button></div>";
+  drawer({title:icon("user")+" "+esc(c.name),body:b});
+}
+
+/* ═══ LOCK / PIN / BIOMETRICS / RECOVERY ═══ */
+var booted=false,finished=false,_ready=[],idleTimer=null;
+function showLock(){
+  var l=$("#lock");if(!l)return;l.hidden=false;$("#app").hidden=true;
+  var owner=setting("owner")||"Master";
+  $("#lockOwner").textContent=owner;$("#lockAv").textContent=owner.charAt(0).toUpperCase();
+  $("#lockSub").textContent=i("Private Vault · Owner Access Only","خزنة خاصة · دخول المالك فقط");
+  $("#pinLabel").textContent=i("Owner PIN","رمز المالك");
+  $("#pinSubmit").innerHTML="🔓 "+i("Unlock Vault","فتح الخزنة");
+  var sec=db().security;
+  $("#pinHint").innerHTML=sec.pinChanged?i("Enter your PIN. Recovery key available below.","أدخل رمزك. مفتاح الاستعادة متاح أدناه."):i("Default PIN","الرمز الافتراضي")+": <b>246810</b> — "+i("change it from Settings after unlock.","غيّره من الإعدادات بعد الفتح.");
+  $("#pinErr").textContent="";$("#pinInput").value="";
+  setTimeout(function(){$("#pinInput").focus();},80);
+}
+function unlock(){
+  try{sessionStorage.setItem("ayc.unlocked","1");}catch(e){}
+  $("#lock").hidden=true;$("#app").hidden=false;
+  paintNav();applyLang();updateAdapter();updateSync();updateBackup();updateLive();updateStorageLabel();
+  var p=pendingGo;pendingGo=null;
+  var id=p?p[0]:(location.hash.replace(/^#\/?/,"")||"overview");
+  go(id,p&&p[1]);armIdle();sound.play("unlock");
+  toast("👑 "+i("Welcome back, Master","مرحبًا بعودتك"),"ok");emit("unlock");
+}
+function lockApp(){try{sessionStorage.removeItem("ayc.unlocked");}catch(e){}closeOverlays();showLock();emit("lock");}
+function verifyPin(pin){
+  var sec=db().security;
+  if(sec.lockedUntil&&now()<sec.lockedUntil)return Promise.resolve(false);
+  if(sec.pinHash&&sec.pinSalt)return sha256(pin+"|"+sec.pinSalt).then(function(h){return h===sec.pinHash;});
+  return Promise.resolve(pin===sec.demoPin);
+}
+function setPin(pin){
+  var salt=b64(W.crypto.getRandomValues(new Uint8Array(16)));
+  return sha256(pin+"|"+salt).then(function(h){var sec=db().security;sec.pinSalt=salt;sec.pinHash=h;sec.pinChanged=true;sec.demoPin=null;db.save(true);return true;});
+}
+function armIdle(){clearTimeout(idleTimer);if(setting("autolock")===false)return;idleTimer=setTimeout(function(){if(!$("#app").hidden)lockApp();},5*60*1000);}
+function bioUnlock(){
+  var sec=db().security;
+  if(!W.PublicKeyCredential||!navigator.credentials){toast(i("Biometrics unavailable here — use PIN","القياسات الحيوية غير متاحة هنا — استخدم الرمز"),"bad");return;}
+  W.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(function(ok){
+    if(!ok){toast(i("No platform authenticator — use PIN","لا يوجد محقق منصة — استخدم الرمز"),"bad");return;}
+    var ch=W.crypto.getRandomValues(new Uint8Array(32));
+    if(sec.credId)return navigator.credentials.get({publicKey:{challenge:ch,allowCredentials:[{id:unb64(sec.credId),type:"public-key"}],userVerification:"required",timeout:60000}}).then(function(a){if(a)unlock();});
+    return navigator.credentials.create({publicKey:{challenge:ch,rp:{name:"AYC"},user:{id:new TextEncoder().encode("ayc-owner"),name:setting("owner")||"Master",displayName:"AYC Owner"},pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required"},timeout:60000}}).then(function(c){if(c){sec.credId=b64(c.rawId);db.save(true);unlock();}});
+  }).catch(function(){toast(i("Biometric check failed — use PIN","فشل التحقق الحيوي — استخدم الرمز"),"bad");});
+}
+function recoveryFlow(){
+  modal({title:"🗝 "+i("Recovery Key","مفتاح الاستعادة"),body:'<div class="field"><label>'+i("Enter recovery key","أدخل مفتاح الاستعادة")+'</label><input class="in" id="recKey" placeholder="AYC-XXXX-XXXX-XXXX-XXXX" style="width:100%;font-family:Consolas,monospace"></div>',onOk:function(m){
+    var v=(m.querySelector("#recKey").value||"").trim().toUpperCase();
+    if(v!==db().security.recoveryKey){toast(i("Wrong recovery key","مفتاح استعادة خاطئ"),"bad");return false;}
+    modal({title:"🔐 "+i("Set New PIN","رمز جديد"),body:'<div class="field"><label>'+i("New PIN (4-6 digits)","رمز جديد (٤-٦ أرقام)")+'</label><input class="in" id="np1" type="password" inputmode="numeric" maxlength="6" style="width:100%"></div><div class="field"><label>'+i("Confirm PIN","تأكيد الرمز")+'</label><input class="in" id="np2" type="password" inputmode="numeric" maxlength="6" style="width:100%"></div>',onOk:function(m2){
+      var a=m2.querySelector("#np1").value,b=m2.querySelector("#np2").value;
+      if(a.length<4||a!==b){toast(i("PINs do not match","الرمزان غير متطابقين"),"bad");return false;}
+      setPin(a).then(function(){toast("✓ "+i("PIN updated","تم تحديث الرمز"),"ok");unlock();});
+    }});
+  }});
+}
+
+/* ═══ NOTIFICATIONS ═══ */
+function openNotifications(){
+  var s=db(),body=s.notifications.map(function(n){return '<div class="kv" data-n="'+n.id+'" style="cursor:pointer;'+(n.read?"opacity:.6":"")+'"><span>'+esc(n.title)+"<br><small>"+esc(n.body)+'</small></span><b>'+ago(n.ts)+"</b></div>";}).join("");
+  body+='<div class="row" style="margin-top:12px"><button class="btn sm" id="nRead">✓ '+i("Mark all read","تعليم الكل مقروء")+'</button><button class="btn gold sm" id="nPeak">🔥 '+i("Peak briefing","إحاطة الذروة")+"</button></div>";
+  var d=drawer({title:"🔔 "+i("Notifications","الإشعارات"),body:body});
+  d.querySelector("#nRead").onclick=function(){s.notifications.forEach(function(n){n.read=true;});db.save();d.remove();toast("✓ "+i("All read","تم"),"ok");};
+  d.querySelector("#nPeak").onclick=function(){d.remove();go("peak");};
+  d.addEventListener("click",function(e){var r=e.target.closest("[data-n]");if(r){var n=s.notifications.filter(function(x){return x.id===r.getAttribute("data-n");})[0];if(n){n.read=true;db.save();r.style.opacity=.6;}}});
+}
+
+/* ═══ FALLBACK HOME ═══ */
+function homeRender(){
+  var s=db(),st=s.stats;
+  var cards=[["users",i("Potential Leads","محتملون"),nf(st.potential),"+12.5%","leads"],["check",i("Qualified","مؤهلون"),nf(st.qualified),"+10.2%","clients"],["card",i("Ready to Pay","جاهزون للدفع"),nf(st.ready),"+14.8%","payments"],["mail",i("Contacted","تم التواصل"),nf(st.contacted),"+11.1%","deals"],["message",i("Replies","ردود"),nf(st.replies),"+13.7%","deals"],["trophy",i("Successful Deals","صفقات ناجحة"),nf(st.deals),"+16.4%","deals"],["film",i("Active Projects","مشاريع جارية"),nf(st.activeProjects),"+8.9%","projects"],["star",i("Satisfaction","رضا العملاء"),st.satisfaction+"%","+0.1%","reputation"],["coins",i("Daily Revenue","إيراد يومي"),usd(st.daily),"+17.3%","revenue"],["calendar",i("Monthly Revenue","إيراد شهري"),usd(st.monthly),"+14.9%","revenue"],["coins",i("Total Revenue","إجمالي الإيرادات"),usd(st.total),"+15.2%","revenue"],["flame",i("Urgent Opportunities","فرص عاجلة"),nf(34),"+6","opportunities"]];
+  var h='<div class="card" data-widget="w-hero"><div class="row between" style="align-items:center;gap:18px"><div class="grow"><div class="k-kicker">AYC COMMAND CENTER</div><h1 style="margin:6px 0">'+i("Welcome back, Master","مرحبًا بعودتك")+'</h1><p class="muted">'+i("Your global client acquisition system is operating at peak performance.","نظام اكتساب العملاء العالمي يعمل بأقصى أداء.")+'</p><button class="btn gold" data-go="analytics">🚀 '+i("View Details","عرض التفاصيل")+"</button></div>"+globe()+'<div style="min-width:180px">'+[["globe",i("Active Markets","أسواق نشطة"),s.markets.length],["database",i("Active Sources","مصادر نشطة"),s.sources.filter(function(x){return x.status==="active";}).length],["bot",i("Agents Online","وكلاء متصلون"),nf(s.agentTotal)+"+"],["flow",i("Workflows","تدفقات"),nf(s.flowTotal)],["clock",i("Last Update","آخر تحديث"),ago(s.lastSync)]].map(function(r){return '<div class="kv"><span>'+icon(r[0])+" "+r[1]+"</span><b>"+r[2]+"</b></div>";}).join("")+"</div></div></div>";
+  h+='<div class="grid g6" data-widget="w-stats">'+cards.map(function(c){return '<div class="card stat" data-go="'+c[4]+'"><div class="lbl">'+icon(c[0])+" "+c[1]+'</div><b>'+c[2]+'</b><span class="delta">▲ '+c[3]+"</span>"+spark(s.perf.map(function(p){return p.opps;}),"var(--ok)")+"</div>";}).join("")+"</div>";
+  h+='<div class="grid g3"><div class="card" data-widget="w-map"><div class="card-h"><h3>'+icon("globe")+" "+i("Global Markets","الأسواق العالمية")+'</h3><span class="badge ok">Live</span></div>'+worldMap()+s.markets.slice(0,4).map(function(m){return '<div class="kv"><span>'+esc(lang()==="ar"?m.ar:m.name)+"</span><b>"+m.share+"%</b></div>";}).join("")+"</div>";
+  h+='<div class="card" data-widget="w-top"><div class="card-h"><h3>'+icon("star")+" "+i("Top Opportunities Now","أفضل الفرص الآن")+'</h3><button class="btn sm" data-go="opportunities">'+i("View All","الكل")+"</button></div>"+s.opportunities.slice(0,5).map(function(o,k){return '<div class="kv"><span>'+(k+1)+" · "+esc(o.title)+"</span><b>"+money(o.value,o.currency)+' <span class="badge '+(o.priority==="High"?"bad":o.priority==="Med"?"warn":"ok")+'">'+o.priority+"</span></b></div>";}).join("")+"</div>";
+  h+='<div class="card" data-widget="w-best"><div class="card-h"><h3>'+icon("crown")+" "+i("Best Clients Today","أفضل العملاء اليوم")+'</h3><button class="btn sm" data-go="clients">'+i("View All","الكل")+"</button></div>"+s.clients.slice(0,5).map(function(c,k){return '<div class="kv"><span>'+(k+1)+" · "+esc(c.name)+'</span><b class="money-in">'+money(c.budget,c.currency)+"</b></div>";}).join("")+"</div></div>";
+  h+='<div class="grid g4"><div class="card" data-widget="w-donut"><div class="card-h"><h3>'+i("Customer Distribution","توزيع العملاء")+"</h3></div>"+donut([{p:32,c:"var(--c3)"},{p:25,c:"var(--c6)"},{p:18,c:"var(--c2)"},{p:14,c:"var(--c5)"},{p:11,c:"var(--c8)"}],130)+"</div>";
+  h+='<div class="card" data-widget="w-perf"><div class="card-h"><h3>'+i("System Performance (24h)","أداء النظام (٢٤س)")+'</h3><span class="badge ok">98.5%</span></div>'+spark(s.perf.map(function(p){return p.qual;}),"var(--ok)")+"</div>";
+  h+='<div class="card" data-widget="w-deals"><div class="card-h"><h3>'+icon("trophy")+" "+i("Recent Deals","آخر الصفقات")+"</h3></div>"+s.deals.slice(0,5).map(function(d){return '<div class="kv"><span>'+esc(d.client)+"</span><b>"+money(d.value,d.cur)+"</b></div>";}).join("")+"</div>";
+  h+='<div class="card" data-widget="w-ach"><div class="card-h"><h3>'+icon("medal")+" "+i("Achievements","الإنجازات")+"</h3></div>"+s.achievements.slice(0,3).map(function(a){return '<div class="kv"><span>'+a.icon+" "+esc(a.name)+"</span><b>"+ago(a.date)+"</b></div>";}).join("")+"</div></div>";
+  return h;
+}
+
+/* ═══ BOOT + WATCHDOG (ضد التجمّد نهائيًا) ═══ */
+function bootLog(t,ok){var l=$("#bootLog");if(l){l.innerHTML+="<div>"+(ok?"<b>✓</b> ":"⚠ ")+esc(t)+"</div>";l.scrollTop=l.scrollHeight;}}
+function finishBoot(){
+  if(finished)return;finished=true;
+  var sp=$("#splash");if(sp){sp.classList.add("out");setTimeout(function(){sp.hidden=true;},480);}
+  var un=false;try{un=sessionStorage.getItem("ayc.unlocked")==="1";}catch(e){}
+  if(un)unlock();else showLock();
+  _ready.forEach(function(f){try{f();}catch(e){}});_ready=[];
+  emit("ready");
+}
+function boot(){
+  if(booted)return;booted=true;
+  try{migrate();loadQueue();}catch(e){bootLog("vault: "+e.message,false);}
+  try{var th=null;try{th=JSON.parse(localStorage.getItem(LSTH)||"null");}catch(e){}applyThemeBridge(th||activeTheme());}catch(e){}
+  try{sound.on=setting("sound")!==false;paintSound();}catch(e){}
+  try{applyLang();updateAdapter();updateSync();updateBackup();updateLive();updateStorageLabel();}catch(e){}
+  if(!screens.overview)registerScreen("overview",{icon:"home",title:"Overview",render:homeRender});
+  if(!screens.search)registerScreen("search",{icon:"search",title:"Search",render:searchRender});
+  var steps=[["Mounting encrypted local vault",18],["Loading source registry & markets",38],["Restoring theme & layout",58],["Arming zero-trust session",78],["Linking agents & workflows",92],["Command center ready",100]],k=0;
+  (function step(){
+    if(k>=steps.length){setTimeout(finishBoot,260);return;}
+    bootLog(steps[k][0],true);var b=$("#bootBar");if(b)b.style.width=steps[k][1]+"%";k++;setTimeout(step,170);
+  })();
+  setTimeout(function(){if(!finished){bootLog("watchdog: forcing entry",false);finishBoot();}},4000);
+}
+function onReady(fn){if(finished){try{fn();}catch(e){}}else _ready.push(fn);}
+
+/* ═══ GLOBAL WIRING ═══ */
+D.addEventListener("click",function(e){
+  var g=e.target.closest("[data-go]");if(g){go(g.getAttribute("data-go"));return;}
+  var c=e.target.closest("[data-copy]");if(c){copy(c.getAttribute("data-copy"));return;}
+  var cl=e.target.closest("[data-client]");if(cl){openClient(cl.getAttribute("data-client"));return;}
+  var se=e.target.closest("[data-select]");if(se){var id=se.getAttribute("data-select");db.update("clients",id,{status:"SELECTED"});enqueue("update","clients",{id:id,status:"SELECTED"});closeOverlays();toast("✓ "+i("Client selected","تم اختيار العميل"),"ok");refresh();return;}
+  var q=e.target.closest("[data-q]");if(q){_lastQ=q.getAttribute("data-q");go("search");return;}
+  if(e.target.closest("#splash")&&!finished){finishBoot();return;}
+});
+D.addEventListener("submit",function(e){
+  if(e.target.id!=="pinForm")return;e.preventDefault();
+  var sec=db().security,pin=$("#pinInput").value,err=$("#pinErr");
+  if(sec.lockedUntil&&now()<sec.lockedUntil){err.textContent=i("Too many attempts — wait 30s","محاولات كثيرة — انتظر ٣٠ث");return;}
+  verifyPin(pin).then(function(ok){
+    if(ok){sec.attempts=0;db.save();unlock();}
+    else{sec.attempts=(sec.attempts||0)+1;if(sec.attempts>=5){sec.lockedUntil=now()+30000;sec.attempts=0;}db.save();
+      err.textContent=i("Wrong PIN","رمز خاطئ")+" · "+(5-(sec.attempts||0))+" "+i("tries left","محاولات متبقية");
+      var f=$("#pinForm");f.classList.remove("shake");void f.offsetWidth;f.classList.add("shake");sound.play("bad");}
+  });
+});
+D.addEventListener("keydown",function(e){
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();var s=$("#globalSearch");if(s)s.focus();}
+  if(e.key==="Escape")closeOverlays();
+});
+D.addEventListener("input",function(e){
+  if(e.target.id==="navFilter")paintNav();
+  if(e.target.id==="globalSearch"){var v=e.target.value;clearTimeout(e.target._t);e.target._t=setTimeout(function(){if(v.trim().length>=2){_lastQ=v;go("search");}},260);}
+});
+D.addEventListener("click",function(e){
+  if(e.target.closest("#soundBtn"))sound.toggle();
+  if(e.target.closest("#langBtn"))setLang(lang()==="ar"?"en":"ar");
+  if(e.target.closest("#bellBtn"))openNotifications();
+  if(e.target.closest("#bioBtn"))bioUnlock();
+  if(e.target.closest("#recBtn"))recoveryFlow();
+});
+["pointerdown","keydown","touchstart"].forEach(function(ev){D.addEventListener(ev,armIdle,{passive:true});});
+W.addEventListener("online",function(){updateLive();updateSync();toast("🌐 "+i("Back online — syncing","عودة الاتصال — مزامنة"),"ok");enqueue.flush();});
+W.addEventListener("offline",function(){updateLive();updateSync();toast("📴 "+i("Offline — changes will queue","غير متصل — ستُصطف التغييرات"),"bad");});
+W.addEventListener("hashchange",function(){if(!$("#app").hidden){var id=location.hash.replace(/^#\/?/,"");if(id&&screens[id])go(id);}});
+W.addEventListener("beforeunload",function(){try{persist(true);}catch(e){}});
+W.addEventListener("error",function(e){if(!finished)bootLog("error: "+(e.message||"unknown"),false);});
+function tick(){var d=new Date(),cd=$("#clockDate"),ct=$("#clockTime");if(cd)cd.textContent=d.toLocaleDateString(lang()==="ar"?"ar-EG":"en-GB",{weekday:"short",day:"numeric",month:"short"});if(ct)ct.textContent=d.toLocaleTimeString("en-GB");}
+setInterval(tick,1000);
+
+/* ═══ EXPORT window.AYC — لا تحذف هذه الكتلة أبدًا ═══ */
+W.AYC={
+  version:VERSION,schema:SCHEMA,
+  db:db,state:function(){return db();},registerScreen:registerScreen,go:go,refresh:refresh,
+  esc:esc,icon:icon,i:i,L:i,money:money,usd:usd,nf:nf,ago:ago,sym:sym,
+  fmtBytes:fmtBytes,fmtDate:fmtDate,fmtTime:fmtTime,pct:pct,uid:uid,now:now,
+  lang:lang,setLang:setLang,migrate:migrate,seal:seal,unseal:unseal,sha256:sha256,
+  paintNav:paintNav,applyThemeBridge:applyThemeBridge,applyLayout:applyLayout,
+  storage:storage,enqueue:enqueue,setting:setting,setSetting:setSetting,setPin:setPin,
+  toast:toast,modal:modal,confirm:confirmBox,drawer:drawer,closeOverlays:closeOverlays,
+  copy:copy,download:download,celebrate:celebrate,spark:spark,donut:donut,globe:globe,worldMap:worldMap,
+  search:searchAll,openClient:openClient,lock:lockApp,unlock:unlock,boot:boot,onReady:onReady,
+  on:on,off:off,emit:emit,sound:sound
+};
+W.A=W.AYC;W.L=function(en,ar){return i(en,ar);};W.db=db;
+if(D.readyState==="loading")D.addEventListener("DOMContentLoaded",boot);else setTimeout(boot,0);
 })();
 </script>
-<script src="sections.js"></script>
-<script src="app.js"></script>
+<script src="sections.js?v=321"></script>
+<script src="app.js?v=321"></script>
 </body>
 </html>
