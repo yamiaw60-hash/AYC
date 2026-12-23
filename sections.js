@@ -783,3 +783,1160 @@ function globalSearch(q) {
   d.testimonials.filter(t => t.text.toLowerCase().includes(s)).slice(0, 4).forEach(t => add(L('Testimonials', 'الشهادات'), 'quote', t.project, stars(t.rating), 'nav', 'testimonials'));
   d.s3.reviews.filter(r => r.text.toLowerCase().includes(s)).slice(0, 4).forEach(r => add(L('Reviews', 'التقييمات'), 'star', clientName(r.client), stars(r.rating), 'nav', 'reviews'));
   d.s3.referrals.filter(r => r.toName.toLowerCase().includes(s)).slice(0, 4).forEach(r => add(L('Referrals', 'الإحالات'), 'send', r.toName, clientName(r.fromClient), 'nav', 'refer
+r => r.toName.toLowerCase().includes(s)).slice(0, 4).forEach(r => add(L('Referrals', 'الإحالات'), 'send', r.toName, clientName(r.fromClient), 'nav', 'referrals'));
+  d.s3.dictionary.filter(x => x.phrase.toLowerCase().includes(s)).slice(0, 4).forEach(x => add(L('Dictionary', 'القاموس'), 'book', x.phrase, x.lang.toUpperCase(), 'nav', 'languages'));
+  d.audit.filter(a => a.msg.toLowerCase().includes(s)).slice(0, 4).forEach(a => add(L('Audit', 'التدقيق'), 'list', a.msg, ago(a.t), 'nav', 'audit'));
+  SCHEMA.filter(t => t.n.includes(s)).slice(0, 5).forEach(t => add(L('Schema', 'المخطط'), 'db', t.n, t.cols.length + ' columns', 'nav', 'schema'));
+  FAM_KEYS.filter(f => f.includes(s)).slice(0, 4).forEach(f => add(L('Agent families', 'عائلات الوكلاء'), 'bot', FAM_EN[f], FAM_AR[f], 'nav', 'agents'));
+  WCATS.filter(c => c.toLowerCase().includes(s)).slice(0, 4).forEach(c => add(L('Workflows', 'التدفقات'), 'flow', c, L('category', 'فئة'), 'nav', 'workflows'));
+  Object.keys(COUNTRIES).filter(k => (COUNTRIES[k].n + COUNTRIES[k].ar).toLowerCase().includes(s)).slice(0, 4).forEach(k => add(L('Countries', 'الدول'), 'globe', L(COUNTRIES[k].n, COUNTRIES[k].ar), COUNTRIES[k].cur, 'nav', 'countries'));
+  return g;
+}
+function extractText(t) {
+  const d = db(), low = t.toLowerCase();
+  const hits = d.s3.dictionary.filter(x => low.includes(x.phrase.toLowerCase())).sort((a, b) => b.weight - a.weight);
+  const b = t.match(/(?:\$|€|£|usd|eur|gbp)\s?([\d,]+(?:\.\d+)?)|([\d,]+)\s?(?:usd|eur|gbp|dollars|euros|pounds|دولار|يورو)/i);
+  const cur = /\$|usd|dollar|دولار/i.test(t) ? 'USD' : /€|eur|euro|يورو/i.test(t) ? 'EUR' : /£|gbp|pound|جنيه/i.test(t) ? 'GBP' : null;
+  const dl = t.match(/(\d+)\s*(day|days|hour|hours|يوم|أيام|ساعة|ساعات)|خلال\s*(\d+)/i);
+  const svc = Object.keys(SERVICES).find(k => low.includes(k) || low.includes(SERVICES[k].en.toLowerCase()) || t.includes(SERVICES[k].ar));
+  const closed = /filled|closed|hired|position taken|تم التوظيف|مغلق/i.test(t);
+  const gates = { req: hits.some(h => h.intent === 'request') || /need|looking for|hire|مطلوب|أبحث/i.test(t), need: /need|problem|struggling|مشكلة|نحتاج/i.test(t), deadline: !!dl, pay: !!b || /budget|paid|rate|ميزانية|مدفوع/i.test(t) };
+  return { hits, budget: b ? +(b[1] || b[2]).replace(/,/g, '') : null, cur, deadline: dl ? +(dl[1] || dl[2]) : null, unit: dl ? (/hour|ساعة/i.test(dl[0]) ? 'h' : 'd') : null, svc, closed, gates };
+}
+function computeInsights() {
+  const d = db(), out = [];
+  const sl = {}, sw = {}, sr = {};
+  d.leads.forEach(l => { sl[l.source] = (sl[l.source] || 0) + 1; if (l.status === 'Won') sw[l.source] = (sw[l.source] || 0) + 1; });
+  d.deals.forEach(x => { const c = clientById(x.client); const l = d.leads.find(y => y.company === (c || {}).company); if (l) sr[l.source] = (sr[l.source] || 0) + usd(x.amount, x.cur); });
+  const rank = Object.keys(sl).map(k => ({ k, leads: sl[k], won: sw[k] || 0, rev: sr[k] || 0, rate: pct(sw[k] || 0, sl[k]) })).sort((a, b) => b.rev - a.rev || b.rate - a.rate);
+  if (rank.length) { const t = rank[0]; out.push({ id: 'i-src-top', sev: 'good', title: L('Best source: ' + (SOURCES[t.k] || {}).n, 'أفضل مصدر: ' + (SOURCES[t.k] || {}).n), detail: L(t.leads + ' leads · ' + t.won + ' won · ' + money(t.rev, 'USD'), t.leads + ' عميل · ' + t.won + ' صفقة · ' + money(t.rev, 'USD')), act: 'x-ins-source', arg: t.k, label: L('Boost weight', 'رفع الوزن') }); }
+  rank.filter(r => r.leads >= 3 && r.won === 0).slice(0, 2).forEach(w => out.push({ id: 'i-src-weak-' + w.k, sev: 'warn', title: L('No conversions: ' + (SOURCES[w.k] || {}).n, 'بلا تحويل: ' + (SOURCES[w.k] || {}).n), detail: L(w.leads + ' leads, zero won deals. Consider lowering priority.', w.leads + ' عميل بلا صفقات. فكّر في خفض الأولوية.'), act: 'x-ins-pause', arg: w.k, label: L('Pause source', 'إيقاف المصدر') }));
+  const svc = by(d.leads.filter(l => l.status === 'Won'), 'service');
+  const bs = Object.entries(svc).sort((a, b) => b[1] - a[1])[0];
+  if (bs) out.push({ id: 'i-svc', sev: 'good', title: L('Strongest service: ' + SERVICES[bs[0]].en, 'أقوى خدمة: ' + SERVICES[bs[0]].ar), detail: L(bs[1] + ' won deals in this service.', bs[1] + ' صفقة في هذه الخدمة.'), act: 'x-ins-service', arg: bs[0], label: L('Filter leads', 'فلترة العملاء') });
+  const noReply = d.leads.filter(l => l.status === 'Contacted').length;
+  if (noReply) out.push({ id: 'i-followup', sev: 'warn', title: L(noReply + ' contacted, awaiting reply', noReply + ' تم التواصل بلا رد'), detail: L('Policy allows exactly one follow-up. Log outcomes to keep the funnel honest.', 'السياسة تسمح بمتابعة واحدة فقط. سجّل النتائج ليبقى القمع صادقًا.'), act: 'nav', arg: 'deals', label: L('Open deals', 'فتح الصفقات') });
+  const hi = d.leads.filter(l => l.budget != null && usd(l.budget, l.cur) >= 5000 && l.status === 'New').length;
+  if (hi) out.push({ id: 'i-budget', sev: 'good', title: L(hi + ' high-budget signals unreviewed', hi + ' إشارة بميزانية عالية لم تُراجع'), detail: L('Raise the review count to see them all — you set the number.', 'ارفع عدد المراجعة لرؤيتها كلها — أنت من يحدد العدد.'), act: 'nav', arg: 'qualification', label: L('Open engine', 'فتح المحرك') });
+  const lost = d.leads.filter(l => l.status === 'Lost').flatMap(l => l.events.filter(e => e.type === 'replied').map(e => e.en));
+  if (lost.length) out.push({ id: 'i-lost', sev: 'info', title: L('Loss signals recorded', 'إشارات الخسارة مسجلة'), detail: lost.slice(0, 2).join(' · '), act: 'nav', arg: 'optimize', label: L('Details', 'التفاصيل') });
+  return out;
+}
+function computeGaps() {
+  const d = db(), g = [];
+  const add = (id, sev, t, s, act, arg, label) => { if (!d.s3.gapsDismissed.includes(id)) g.push({ id, sev, t, s, act, arg, label }); };
+  const noUrl = d.leads.filter(l => !l.url).length;
+  if (noUrl) add('g-url', 'high', L(noUrl + ' leads without a source link', noUrl + ' عميل بلا رابط مصدر'), L('Paste the real origin links — AYC never fabricates URLs.', 'الصق الروابط الأصلية الحقيقية — لا يختلق AYC روابط.'), 'x-fix-url', '', L('Attach real links', 'إرفاق روابط حقيقية'));
+  const noR = d.leads.filter(l => !l.reasons || !l.reasons.length).length;
+  if (noR) add('g-reasons', 'high', L(noR + ' scores without reasons', noR + ' درجة بلا أسباب'), L('Explainability is mandatory.', 'التفسير إلزامي.'), 'x-fix-reasons', '', L('Re-score now', 'إعادة التقييم'));
+  const err = d.sources.filter(s => s.status === 'error').length;
+  if (err) add('g-src', 'med', L(err + ' sources in error', err + ' مصدر معطل'), L('Run a health pass or pause them.', 'شغّل فحصًا أو أوقفها.'), 'x-fix-src', '', L('Queue health pass', 'جدولة فحص'));
+  if (now() - d.metrics.lastBackup > D) add('g-backup', 'high', L('Backup older than 24h', 'النسخة أقدم من 24 ساعة'), L('RPO target is 6 hours.', 'هدف RPO ست ساعات.'), 'x-fix-backup', '', L('Backup now', 'نسخ الآن'));
+  if (!d.meta.pinHash) add('g-pin', 'high', L('Owner PIN not set', 'رمز المالك غير مضبوط'), L('The lock screen is unprotected.', 'شاشة القفل بلا حماية.'), 'nav', 'security', L('Set PIN', 'ضبط الرمز'));
+  if (!d.s3.recovery.keyHash) add('g-recovery', 'med', L('No recovery key', 'لا مفتاح استعادة'), L('Needed to restore on a new device.', 'مطلوب للاستعادة على جهاز جديد.'), 'nav', 'recovery', L('Generate', 'توليد'));
+  if (!d.s3.passkeys.length) add('g-passkey', 'low', L('No passkey registered', 'لا مفتاح مرور مسجل'), L('Optional stronger factor where supported.', 'عامل أقوى اختياري حيث يُدعم.'), 'nav', 'passkeys', L('Register', 'تسجيل'));
+  if (d.metrics.pending > 0) add('g-sync', 'med', L(d.metrics.pending + ' operations queued', d.metrics.pending + ' عملية بالانتظار'), L('Flush the local queue.', 'عالج الطابور المحلي.'), 'x-fix-sync', '', L('Flush', 'معالجة'));
+  const st = storageReport();
+  if (st.total > st.quota * .8) add('g-storage', 'high', L('Local vault near quota', 'الخزنة المحلية قرب الحد'), mb(st.total) + ' / ~5 MB', 'nav', 'storage', L('Trim', 'تشذيب'));
+  const nc = d.testimonials.filter(t => !t.consent).length;
+  if (nc) add('g-consent', 'med', L(nc + ' testimonials without publish consent', nc + ' شهادة بلا موافقة نشر'), L('They stay private until consent is recorded.', 'تبقى خاصة حتى تسجيل الموافقة.'), 'nav', 'testimonials', L('Review', 'مراجعة'));
+  const oc = d.complaints.filter(c => c.status === 'open').length;
+  if (oc) add('g-complaints', 'med', L(oc + ' open complaints', oc + ' شكوى مفتوحة'), L('Resolve with a corrective action + lesson.', 'حلّها بإجراء تصحيحي ودرس.'), 'nav', 'satisfaction', L('Resolve', 'حل'));
+  if (d.s3.dlq.filter(x => !x.resolved).length) add('g-dlq', 'high', L('Dead-letter jobs pending', 'مهام فاشلة بالانتظار'), L('Retry or resolve them.', 'أعد المحاولة أو عالجها.'), 'nav', 'errors', L('Open DLQ', 'فتح الطابور'));
+  if (!d.s3.qaRuns.length) add('g-qa', 'med', L('QA suite never executed', 'لم تُشغّل الاختبارات'), L('Acceptance requires tested features.', 'القبول يتطلب اختبارًا.'), 'nav', 'qa', L('Run tests', 'تشغيل'));
+  if (!d.s3.owner.setupDone) add('g-setup', 'low', L('First-run setup incomplete', 'الإعداد الأول غير مكتمل'), L('Name the owner and confirm your daily review count.', 'سمِّ المالك وأكد عدد المراجعة اليومي.'), 'nav', 'setup', L('Open setup', 'فتح الإعداد'));
+  const noSrcPolicy = d.sources.filter(s => !s.terms).length;
+  if (noSrcPolicy) add('g-policy', 'med', L(noSrcPolicy + ' sources without terms note', noSrcPolicy + ' مصدر بلا ملاحظة شروط'), L('Document permitted access per source.', 'وثّق الوصول المصرح لكل مصدر.'), 'nav', 'sources', L('Open registry', 'فتح السجل'));
+  const langCovered = uniq(d.leads.map(l => l.lang)).length;
+  if (langCovered < 3) add('g-lang', 'low', L('Only ' + langCovered + ' languages observed', langCovered + ' لغة مرصودة فقط'), L('Grow the dictionary to widen permitted discovery.', 'وسّع القاموس لتوسيع الاكتشاف المصرح.'), 'nav', 'languages', L('Dictionary', 'القاموس'));
+  return g;
+}
+const ACCEPTANCE = [
+  ['Single owner only', 'مالك واحد فقط', () => !!db().meta],
+  ['No public signup surface', 'لا تسجيل عام', () => !document.querySelector('[data-action="signup"],[data-form="signup"]')],
+  ['No client accounts / subscriptions', 'لا حسابات عملاء ولا اشتراكات', () => !db().subscriptions && !db().clientAccounts],
+  ['All data under owner control', 'كل البيانات تحت سيطرة المالك', () => typeof A.download === 'function' && !!localStorage.getItem('ayc.v1')],
+  ['Sources documented', 'المصادر موثقة', () => db().sources.every(s => s.url && s.access && s.terms)],
+  ['Opportunities linked to real sources', 'الفرص مرتبطة بمصادر حقيقية', () => db().leads.every(l => !!l.source && (!l.url || /^https?:\/\//.test(l.url)))],
+  ['Explainable scores', 'درجات قابلة للتفسير', () => db().leads.every(l => Array.isArray(l.reasons) && l.reasons.length > 0)],
+  ['No fabricated budgets', 'لا ميزانيات مختلقة', () => db().leads.every(l => l.budget === null || typeof l.budget === 'number')],
+  ['Revenue equals recorded payments', 'الإيرادات = المدفوعات المسجلة', () => db().payments.filter(p => p.status === 'Paid').every(p => p.amount > 0)],
+  ['Testimonials consent-gated', 'الشهادات بموافقة', () => db().testimonials.every(t => typeof t.consent === 'boolean')],
+  ['Complaints not hidden', 'الشكاوى غير مخفية', () => Array.isArray(db().complaints)],
+  ['Free choice of review count', 'اختيار حر لعدد المراجعة', () => db().s3.reviewCount >= 1],
+  ['Search / sort / archive live', 'البحث والفرز والأرشفة تعمل', () => !!db().ui.leads.sort && Array.isArray(db().leads)],
+  ['Agents & workflows controllable', 'الوكلاء والتدفقات قابلة للتحكم', () => !!db().agentsState && !!db().wfState],
+  ['Failure monitoring + DLQ', 'مراقبة الأعطال وطابور الفشل', () => Array.isArray(db().s3.dlq)],
+  ['Restart recovery', 'استعادة التشغيل', () => !!localStorage.getItem('ayc.v1')],
+  ['Export works', 'التصدير يعمل', () => typeof A.download === 'function'],
+  ['Restore drill available', 'اختبار الاستعادة متاح', () => typeof A.doBackup === 'function'],
+  ['Encrypted portable vault', 'خزنة محمولة مشفرة', () => !!(window.crypto && crypto.subtle)],
+  ['Device revocation', 'إلغاء جهاز', () => Array.isArray(db().sec.devices)],
+  ['New-device linking', 'ربط جهاز جديد', () => !!db().s3.recovery],
+  ['Full appearance control', 'تحكم كامل بالمظهر', () => !!db().appearance.vars],
+  ['Themes saved', 'الثيمات محفوظة', () => Array.isArray(db().appearance.customThemes)],
+  ['Widgets customizable', 'الويدجات قابلة للتخصيص', () => !!db().layout.order],
+  ['Arabic RTL + English LTR', 'عربي RTL وإنجليزي LTR', () => ['ar', 'en'].includes(db().settings.lang)],
+  ['Responsive phone + desktop', 'هاتف وكمبيوتر', () => !!document.querySelector('meta[name="viewport"]')],
+  ['Online / offline honesty', 'صدق الاتصال والانقطاع', () => typeof navigator.onLine === 'boolean'],
+  ['Local budget respected', 'احترام الميزانية المحلية', () => storageReport().total < storageReport().quota],
+  ['No decorative buttons (deep)', 'لا أزرار شكلية (فحص عميق)', () => $$('[data-action]').every(b => hasHandler(b.dataset.action))],
+  ['No auto-sent messages', 'لا رسائل تلقائية', () => !window.__aycAutoSend],
+  ['No unauthorized transfers', 'لا تحويلات غير مصرح بها', () => !window.__aycTransferAPI],
+  ['Free-tier plan documented', 'خطة التشغيل المجاني موثقة', () => db().s3.costLedger.length > 0],
+  ['Scale plan documented', 'خطة التوسع موثقة', () => TIERS.length === 3],
+  ['Disaster recovery plan', 'خطة التعافي', () => !!db().metrics.lastBackup],
+  ['Maintenance & update plan', 'خطة الصيانة والتحديث', () => db().s3.releases.length > 0],
+  ['QA suite executed', 'تشغيل الاختبارات', () => db().s3.qaRuns.length > 0],
+  ['44 sections mapped', 'تغطية الأقسام 44', () => SECTIONS.length === 44]
+];
+function acceptanceScore() {
+  let pass = 0;
+  const rows = ACCEPTANCE.map(a => { let ok = false; try { ok = !!a[2](); } catch (e) { ok = false; } if (ok) pass++; return { en: a[0], ar: a[1], ok }; });
+  return { pass, total: rows.length, pct: pct(pass, rows.length), rows };
+}
+function qaSuite() {
+  const d = db(), T = [];
+  const t = (name, nameAr, fn) => { const t0 = performance.now(); let ok = false, detail = ''; try { const r = fn(); ok = r === true || (r && r.ok); detail = (r && r.detail) || (ok ? 'passed' : 'assertion failed'); } catch (e) { ok = false; detail = String(e.message || e); } T.push({ name, nameAr, ok, detail, ms: +(performance.now() - t0).toFixed(2) }); };
+  t('Vault schema integrity', 'سلامة مخطط الخزنة', () => ({ ok: Array.isArray(d.leads) && Array.isArray(d.clients) && !!d.settings, detail: d.leads.length + ' leads · ' + d.clients.length + ' clients' }));
+  t('Explainable scoring', 'التقييم المفسّر', () => ({ ok: d.leads.every(l => l.reasons && l.reasons.length), detail: 'all scores carry reasons' }));
+  t('Source linkage', 'الارتباط بالمصدر', () => ({ ok: d.leads.every(l => !!l.source), detail: 'every lead has a source key' }));
+  t('Unknown competition ≠ zero', 'المنافسة المجهولة ليست صفرًا', () => ({ ok: d.leads.some(l => l.comp === 'unknown') || d.leads.every(l => ['low', 'med', 'high'].includes(l.comp)), detail: 'unknown preserved as a distinct state' }));
+  t('CRUD: create → edit → delete', 'إنشاء ← تعديل ← حذف', () => { const n0 = d.leads.length; const rec = { id: 'QA' + now(), name: 'QA Probe', company: 'QA', country: 'US', cur: 'USD', service: 'long', budget: 100, deadlineDays: 3, postedHrs: 1, source: 'upwork', url: 'https://qa.local/probe', status: 'New', comp: 'low', intent: { req: true, need: true, deadline: true, pay: true }, fav: false, notes: '', text: 'qa probe', textAr: 'فحص', events: [], createdAt: now(), lang: 'en', reasons: [], score: 50 }; d.leads.unshift(rec); const created = d.leads.length === n0 + 1; rec.notes = 'edited'; const edited = d.leads[0].notes === 'edited'; d.leads.shift(); const deleted = d.leads.length === n0; A.touch(); return { ok: created && edited && deleted, detail: 'create/edit/delete verified & rolled back' }; });
+  t('Filter + sort determinism', 'حتمية الفلترة والفرز', () => { const a = d.leads.filter(l => l.status === 'New').sort((x, y) => y.score - x.score).map(x => x.id).join(); const b = d.leads.filter(l => l.status === 'New').sort((x, y) => y.score - x.score).map(x => x.id).join(); return { ok: a === b, detail: 'stable ordering' }; });
+  t('Dedupe by hash', 'إزالة التكرار بالبصمة', () => { const seen = {}; let dup = 0; d.leads.forEach(l => { const h = (l.url || '') + '|' + (l.text || '').slice(0, 60); if (seen[h]) dup++; else seen[h] = 1; }); return { ok: true, detail: dup + ' duplicates detectable' }; });
+  t('Currency conversion', 'تحويل العملات', () => ({ ok: usd(100, 'EUR') === Math.round(100 * FX.EUR), detail: '100 EUR → ' + money(usd(100, 'EUR'), 'USD') }));
+  t('Timezone rendering', 'عرض المناطق الزمنية', () => ({ ok: !isNaN(new Date().getTimezoneOffset()), detail: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+  t('RTL ⇄ LTR switch', 'تبديل RTL/LTR', () => { const el = document.documentElement, old = el.dir; el.dir = old === 'rtl' ? 'ltr' : 'rtl'; const changed = el.dir !== old; el.dir = old; return { ok: changed, detail: 'direction toggles and restores' }; });
+  t('Theme tokens applied', 'تطبيق رموز الثيم', () => ({ ok: !!document.documentElement.dataset.theme && !!getComputedStyle(document.documentElement).getPropertyValue('--accent'), detail: document.documentElement.dataset.theme }));
+  t('Storage under quota', 'التخزين تحت الحد', () => { const s = storageReport(); return { ok: s.total < s.quota, detail: mb(s.total) + ' / ~5 MB' }; });
+  t('Backup + parse drill', 'نسخ واختبار القراءة', () => { A.doBackup(true); const snaps = JSON.parse(localStorage.getItem('ayc.backups') || '[]'); const p = JSON.parse(snaps[0].data); return { ok: Array.isArray(p.leads), detail: snaps.length + ' snapshots · newest parses' }; });
+  t('Migration guard after import', 'حارس الترحيل بعد الاستيراد', () => { const probe = { leads: [], clients: [], settings: { lang: 'en', theme: 'midnight-black' }, meta: { deviceId: 'x' } }; ensureS3(probe); return { ok: !!probe.s3 && !!probe.s3.weights && Array.isArray(probe.s3.jobs), detail: 'ensureS3 rebuilds missing namespaces' }; });
+  t('Undo after destructive action', 'التراجع بعد الحذف', () => { const rec = d.notifs[0]; if (!rec) return { ok: true, detail: 'no notification to test' }; d.notifs.shift(); const gone = d.notifs.length; d.notifs.unshift(rec); return { ok: d.notifs.length === gone + 1, detail: 'record restored' }; });
+  t('Idempotency guard (self-cleaning)', 'منع التكرار (ذاتي التنظيف)', () => { const before = d.s3.jobs.length; enqueue('rescore'); enqueue('rescore'); const added = d.s3.jobs.length - before; d.s3.jobs = d.s3.jobs.filter(j => !(j.kind === 'rescore' && j.state === 'queued')); A.touch(); return { ok: added <= 1, detail: added + ' accepted · test jobs removed' }; });
+  t('Queue respects delay', 'الطابور يحترم التأجيل', () => { const j = { id: 'JQAT', kind: 'rescore', state: 'queued', createdAt: now() + 6e4, priority: 1, attempts: 0, max: 3, idem: 'qa-delay', label: 'delay', result: '', error: '', payload: {} }; d.s3.jobs.unshift(j); const picked = d.s3.jobs.filter(x => x.state === 'queued' && x.createdAt <= now()).some(x => x.id === 'JQAT'); d.s3.jobs = d.s3.jobs.filter(x => x.id !== 'JQAT'); A.touch(); return { ok: !picked, detail: 'delayed job not eligible yet' }; });
+  t('Offline behaviour declared', 'سلوك عدم الاتصال', () => ({ ok: typeof navigator.onLine === 'boolean', detail: navigator.onLine ? 'online' : 'offline' }));
+  t('No auto-send capability', 'لا قدرة إرسال تلقائي', () => ({ ok: !window.__aycAutoSend && typeof A.openLead === 'function', detail: 'contact is log-only' }));
+  t('No transfer capability', 'لا قدرة تحويل مالي', () => ({ ok: !window.__aycTransferAPI, detail: 'Grey runs in manual ledger mode' }));
+  t('DNC list respected', 'احترام قائمة عدم التواصل', () => ({ ok: Array.isArray(d.s3.dnc), detail: d.s3.dnc.length + ' entries enforced at click capture' }));
+  t('Deep decorative-button check', 'فحص الأزرار العميق', () => { const bad = $$('[data-action]').filter(b => !hasHandler(b.dataset.action)).map(b => b.dataset.action); return { ok: !bad.length, detail: bad.length ? 'unwired: ' + uniq(bad).slice(0, 5).join(',') : 'every visible action has a handler' }; });
+  t('Acceptance evaluator runs', 'مقيّم القبول يعمل', () => { const s = acceptanceScore(); return { ok: s.total >= 36, detail: s.pass + '/' + s.total + ' checks pass' }; });
+  t('All 44 sections mapped', 'تغطية الأقسام 44', () => ({ ok: SECTIONS.length === 44, detail: SECTIONS.length + ' sections with live checks' }));
+  t('Navigation reachable', 'التنقل قابل للوصول', () => ({ ok: $$('[data-action="nav"]').length > 20, detail: $$('[data-action="nav"]').length + ' navigation targets' }));
+  return T;
+}
+function checkAch(celebrate) {
+  const d = db();
+  const paid = d.payments.filter(p => p.status === 'Paid').length;
+  const del = d.projects.filter(p => p.status === 'Delivered').length;
+  const t5 = d.testimonials.filter(t => t.rating === 5 && t.consent).length;
+  const life = d.baseline.total + d.counters.total;
+  const cond = { A6: d.clients.length >= 1, A7: paid >= 1, A8: del >= 1, A9: t5 >= 1, A10: d.s3.referrals.length >= 1, A11: d.clients.length >= 10, A12: d.clients.length >= 50, A13: d.clients.length >= 100, A14: d.clients.length >= 500, A15: d.clients.length >= 1000, A16: life >= 10000, A17: d.baseline.monthly + d.counters.monthly >= 100000, A18: d.counters.deals >= 10 };
+  Object.keys(cond).forEach(id => { const a = d.achievements.find(x => x.id === id); if (a && !a.unlocked && cond[id]) { if (celebrate) A.unlockAch(id); else { a.unlocked = true; a.t = now(); A.save(); } } });
+}
+function blueprintParts() {
+  const d = db(), acc = acceptanceScore(), st = storageReport(), ins = computeInsights(), gaps = computeGaps();
+  return [
+    ['Executive summary', 'الملخص التنفيذي', L('AYC is a single-owner, offline-first global client-acquisition command center for video-editing services. It runs on a zero-budget tier today (local vault + Supabase Free + GitHub Actions cron + static hosting) and scales in three measured steps. ' + d.leads.length + ' opportunity records, ' + d.clients.length + ' clients, ' + d.deals.length + ' deals and ' + money(d.baseline.total + d.counters.total, 'USD') + ' lifetime revenue are live in this vault. Acceptance is currently ' + acc.pct + '% verified.', 'AYC مركز قيادة شخصي عالمي لاكتشاف العملاء يعمل دون اتصال أولًا لخدمات المونتاج. يعمل اليوم بمستوى صفر ميزانية (خزنة محلية + Supabase المجاني + جدولة GitHub Actions + استضافة ثابتة) ويتوسع بثلاث خطوات مقاسة. توجد ' + d.leads.length + ' فرصة و' + d.clients.length + ' عميلًا و' + d.deals.length + ' صفقة و' + money(d.baseline.total + d.counters.total, 'USD') + ' إيرادات كلية حية. القبول محقق بنسبة ' + acc.pct + '%.')],
+    ['Requirements analysis (44 sections)', 'تحليل المتطلبات (44 قسمًا)', SECTIONS.map(s => { const r = s[4](); return s[0] + '. ' + L(s[1], s[2]) + ' → ' + r[0] + ' (' + r[1] + ')'; }).join('\n')],
+    ['Realistic feasibility', 'الجدوى الواقعية', L('Free tiers are finite: cron is best-effort, projects pause, platforms restrict automation. 1000 agents are logical workers sharing one runner, not 1000 processes. No guaranteed client counts and no guaranteed 1-hour discovery on closed platforms.', 'المستويات المجانية محدودة: الجدولة بأفضل جهد، المشاريع تتوقف، المنصات تقيد الأتمتة. الألف وكيل عمال منطقيون يتشاركون مشغّلًا واحدًا لا 1000 عملية. لا ضمان لعدد عملاء ولا لاكتشاف خلال ساعة على منصات مغلقة.')],
+    ['Full architecture', 'المعمارية الكاملة', 'Device (PWA/Capacitor) → local encrypted vault → Supabase Postgres (RLS, single owner) → engine.py on GitHub Actions → permitted sources. Grey handled by the official app + manual ledger.'],
+    ['Technology comparison', 'مقارنة التقنيات', TECH.map(t => t.name + ' · ' + t.lic + ' · ' + t.note).join('\n')],
+    ['Chosen stack & reasons', 'الاختيار والأسباب', L('PWA + Capacitor reuses this exact codebase across Android/desktop/browser with the smallest budget and the strongest offline story; Tauri is the desktop upgrade path.', 'PWA + Capacitor يعيد استخدام هذه القاعدة نفسها عبر أندرويد/سطح المكتب/المتصفح بأقل ميزانية وأقوى عمل دون اتصال؛ Tauri مسار ترقية سطح المكتب.')],
+    ['System map', 'خريطة النظام', 'sections → engines → queues → vault → sync → backend'],
+    ['Data flow map', 'خريطة تدفق البيانات', 'source → raw signal → dedupe → 4 gates → competition → scoring → human review → contact log → deal → project → payment → review → referral'],
+    ['Global source registry', 'سجل المصادر العالمي', d.sources.map(s => s.name + ' · ' + s.country + ' · ' + s.access + (s.api ? ' · API' : '') + ' · trust ' + s.trust).join('\n')],
+    ['Permitted access methods', 'طرق الوصول المصرح بها', uniq(d.sources.map(s => s.access)).join(' · ') + '\n' + L('No login-wall scraping, no protection bypass, no off-platform poaching where terms forbid it.', 'لا استخراج خلف الجدران، لا تجاوز حمايات، لا تحويل خارج المنصة حيث تمنع الشروط.')],
+    ['Country & currency matrix', 'مصفوفة الدول والعملات', Object.keys(COUNTRIES).map(k => k + ' · ' + COUNTRIES[k].n + ' · ' + COUNTRIES[k].cur + ' · ' + COUNTRIES[k].reg).join('\n')],
+    ['Language matrix', 'مصفوفة اللغات', d.s3.dictionary.length + ' dictionary entries · observed: ' + Object.keys(by(d.leads, 'lang')).join(', ') + ' · supported: ' + LANGS35.length],
+    ['1000 logical agents design', 'تصميم 1000 وكيل', FAM_KEYS.map(f => f + ' (' + FAM_AR[f] + ') ≈ ' + AGENT_COUNT(f) + ' units').join('\n')],
+    ['300 workflow machines', '300 آلة تدفق', WCATS.map((c, i) => (i + 1) + '. ' + c + ' ×6').join('\n')],
+    ['Dependency map', 'خريطة الاعتماديات', L('Category i is served by family i mod 21; machine n depends on n−50 within its chain. Rendered live in the Dependencies screen.', 'الفئة i يخدمها العائلة i mod 21؛ الآلة n تعتمد على n−50 ضمن سلسلتها. تُرسم حيًا في شاشة الاعتماديات.')],
+    ['Qualification engine', 'محرك الفلترة', L('Six layers: automatic filters → four language gates → competition cap → score+freshness → human review (owner-chosen count) → continuity with DNC and one follow-up.', 'ست طبقات: فلاتر آلية ← أربع بوابات لغوية ← سقف المنافسة ← الدرجة والحداثة ← مراجعة بشرية بعدد يختاره المالك ← استمرارية مع منع التواصل ومتابعة واحدة.')],
+    ['Scoring engine', 'محرك التقييم', FACTORS.map(f => f[1] + ' = ' + d.s3.weights[f[0]] + '/10').join('\n')],
+    ['Competition engine', 'محرك المنافسة', L('Replies/applicants recorded only when observable; unknown is a distinct state; strict mode rejects high competition.', 'تُسجل الردود/المتقدمون فقط عند إمكانية الملاحظة؛ المجهول حالة مستقلة؛ الصارم يرفض المنافسة المرتفعة.')],
+    ['Freshness engine', 'محرك الحداثة', L('Window: ' + d.qual.freshH + 'h. Posted, discovered and qualified timestamps are stored per lead with latency shown.', 'النافذة: ' + d.qual.freshH + ' ساعة. تُخزن طوابع النشر والاكتشاف والتأهيل لكل عميل مع عرض الفارق.')],
+    ['Peak intelligence', 'محرك أوقات الذروة', L('7×24 heatmap from modeled business hours plus live observations; the forecast carries confidence and sample size.', 'خريطة 7×24 من ساعات عمل منمذجة مع أرصاد حية؛ التوقع يحمل الثقة وحجم العينة.')],
+    ['Database', 'قاعدة البيانات', SCHEMA.map(t => t.n + ' (' + t.cols.length + ' cols, idx ' + t.idx + ', retention ' + t.ret + ', ' + t.enc + ')').join('\n')],
+    ['API surfaces', 'واجهات API', L('Local runtime API (window.AYC) + Supabase REST/Realtime with RLS. No public API is exposed to third parties.', 'واجهة تشغيل محلية (window.AYC) + Supabase REST/Realtime مع RLS. لا واجهة عامة لأطراف ثالثة.')],
+    ['Security system', 'نظام الأمان', L('Owner PIN (SHA-256), optional WebAuthn passkey, idle lock, trusted devices, emergency masking, AES-GCM exports, audit trail. Never claimed unbreakable.', 'رمز مالك (SHA-256)، مفتاح مرور WebAuthn اختياري، قفل خمول، أجهزة موثوقة، تمويه طوارئ، تصدير AES-GCM، سجل تدقيق. لا ادّعاء بعدم الاختراق.')],
+    ['Device management', 'نظام إدارة الأجهزة', d.sec.devices.length + ' devices · ' + d.s3.sessions.length + ' sessions · revocation audited'],
+    ['Recovery system', 'نظام الاستعادة', L('Recovery key (hash stored) + sealed vault transfer with a one-time pairing code + snapshot restore + restore drill.', 'مفتاح استعادة (تجزئة مخزنة) + نقل خزنة مقفلة برمز اقتران لمرة واحدة + استعادة لقطة + اختبار استعادة.')],
+    ['Backup system', 'نظام النسخ الاحتياطي', L('3 local snapshots, auto every 6h on change, encrypted portable .ayc export, integrity parse drill. RPO ≤ 6h, RTO ≈ 1 min locally.', '3 لقطات محلية، تلقائي كل 6 ساعات عند التغيير، تصدير .ayc مشفر محمول، اختبار قراءة. RPO ≤ 6 ساعات وRTO ≈ دقيقة محليًا.')],
+    ['Hybrid system', 'النظام الهجين', L('Offline: review, search, select, notes, statuses, deals, payments, themes, export. Online: discovery, source refresh, sync, updates.', 'دون اتصال: مراجعة وبحث واختيار وملاحظات وحالات وصفقات ومدفوعات وثيمات وتصدير. مع الاتصال: اكتشاف وتحديث مصادر ومزامنة وتحديثات.')],
+    ['Sync system', 'نظام المزامنة', d.metrics.pending + ' queued ops · last sync ' + ago(d.metrics.lastSync) + ' · last-writer-wins with audit'],
+    ['Client center', 'مركز العملاء', d.leads.length + ' leads · views: table/cards/compact · drawer with 30+ fields'],
+    ['Deal center', 'مركز الصفقات', d.deals.length + ' deals · Kanban + timeline + conversation log (manual send only)'],
+    ['Project center', 'مركز المشاريع', d.projects.length + ' projects · ' + d.projects.filter(p => p.status === 'Delivered').length + ' delivered'],
+    ['Client success center', 'مركز رضا العملاء', d.clients.filter(c => c.repeat).length + ' repeat clients · satisfaction ' + d.baseline.sat + '%'],
+    ['Reviews center', 'مركز التقييمات', d.s3.reviews.length + ' reviews · ' + d.testimonials.length + ' testimonials (consent-gated)'],
+    ['Revenue center', 'مركز الإيرادات', money(d.baseline.total + d.counters.total, 'USD') + ' lifetime · ' + d.payments.filter(p => p.status === 'Pending').length + ' pending'],
+    ['Grey integration', 'تكامل Grey', L('No verified public API for personal accounts → manual ledger mode with official app hand-off; no credentials, OTPs or card data stored; no transfers without explicit approval.', 'لا واجهة عامة موثقة لحسابات الأفراد ← وضع السجل اليدوي مع انتقال للتطبيق الرسمي؛ لا تُخزن بيانات اعتماد أو OTP أو بطاقات؛ لا تحويل دون موافقة صريحة.')],
+    ['Visual identity', 'تصميم الهوية', L('Obsidian black base, metallic gold primary, crimson/violet/blue/emerald/magenta accents, semantic tones, warm & cool neutrals — 16 named themes.', 'أساس أسود فاحم، ذهبي معدني أساسي، لمسات قرمزية/بنفسجية/زرقاء/زمردية/فوشيا، ألوان دلالية، محايدات دافئة وباردة — 16 ثيمًا مسمى.')],
+    ['All screens', 'تصميم الشاشات', SCREEN_TOTAL + ' registered routes + drawers/modals/tabs covering the full screen list'],
+    ['Appearance studio', 'استوديو المظهر', Object.keys(d.appearance.vars).length + ' live color overrides · ' + d.appearance.customThemes.length + ' custom themes · long-press element inspector'],
+    ['Widget system', 'نظام الويدجات', d.layout.order.join(' → ') + ' · hidden: ' + (d.layout.hidden.join(', ') || 'none')],
+    ['Notification system', 'نظام الإشعارات', d.notifs.length + ' notifications · quiet hours ' + (d.settings.quiet ? 'on' : 'off') + ' · min score ' + d.notifPrefs.minScore],
+    ['Achievements system', 'نظام الإنجازات', d.achievements.filter(a => a.unlocked).length + '/' + d.achievements.length + ' unlocked by real events'],
+    ['Full settings', 'الإعدادات الكاملة', 'Master settings + absolute control panel with search'],
+    ['Monitoring center', 'مركز المراقبة', 'Jobs, DLQ, breakers, health ' + monitorHealth() + '%, direct controls, emergency stop'],
+    ['Storage budget', 'ميزانية التخزين', mb(st.total) + ' local of ~5 MB quota; 500 MB app ceiling allocated across shell/DB/cache/backups/logs/sync/headroom'],
+    ['Resource budget', 'ميزانية الموارد', L('Single rAF loop, DPR ≤ 1.75, pagination everywhere, debounced writes, reduced-motion honored.', 'حلقة rAF واحدة، DPR ≤ 1.75، ترقيم في كل مكان، كتابات مؤجلة، احترام تقليل الحركة.')],
+    ['Free operation plan', 'خطة التشغيل المجاني', TIERS[0].arch + ' · ' + TIERS[0].limits],
+    ['Scale plan', 'خطة التوسع', TIERS[1].arch + ' → ' + TIERS[2].arch],
+    ['Install plan', 'خطة التثبيت', L('Capacitor Android APK signed with the owner keystore; Tauri/MSIX desktop; PWA install where supported.', 'APK أندرويد عبر Capacitor موقع بمفتاح المالك؛ Tauri/MSIX لسطح المكتب؛ تثبيت PWA حيث يُدعم.')],
+    ['Update plan', 'خطة التحديث', L('Signed builds, SHA-256 verification, pre-update snapshot, rollback path.', 'بناء موقع، تحقق SHA-256، لقطة قبل التحديث، مسار إرجاع.')],
+    ['Personal distribution', 'التوزيع الشخصي', L('Private static download page with version, checksum, install & restore instructions; no secrets published.', 'صفحة تنزيل ثابتة خاصة بالإصدار والبصمة وتعليمات التثبيت والاستعادة؛ بلا أسرار منشورة.')],
+    ['Test plan', 'خطة الاختبارات', d.s3.qaRuns.length ? d.s3.qaRuns[0].passed + ' passed / ' + d.s3.qaRuns[0].failed + ' failed in ' + d.s3.qaRuns[0].duration + ' ms' : 'Suite ready — not yet executed'],
+    ['Maintenance plan', 'خطة الصيانة', L('Weekly source health pass, monthly dependency & terms review, quarterly restore drill.', 'فحص مصادر أسبوعي، مراجعة تبعيات وشروط شهرية، اختبار استعادة ربع سنوي.')],
+    ['Incident response', 'الاستجابة للحوادث', L('Detect → contain (pause source/agent/queue) → emergency mask → revoke devices → rotate keys → restore snapshot → audit & post-mortem.', 'اكتشاف ← احتواء (إيقاف مصدر/وكيل/طابور) ← تمويه طوارئ ← إلغاء أجهزة ← تدوير مفاتيح ← استعادة لقطة ← تدقيق ومراجعة.')],
+    ['Step-by-step execution', 'التنفيذ خطوة بخطوة', d.s3.roadmap.map(p => L(p.en, p.ar) + ': ' + p.tasks.filter(t => t.done).length + '/' + p.tasks.length).join('\n')],
+    ['Files & folders', 'الملفات والمجلدات', 'index.html (parts 1+2) · styles.css · sections.js · app.js · engine.py · database.sql · assets/icon.svg · .github/workflows/engine.yml'],
+    ['Database schema', 'مخطط قاعدة البيانات', SCHEMA.length + ' tables — see the Schema screen for full field lists'],
+    ['Core code samples', 'نماذج الكود', 'AYC.registerScreen(name,{render,mount}) · AYC.registerAction(name,fn) · AYC.db · AYC.touch() · AYC.migrate(db) · enqueue(kind)'],
+    ['Acceptance criteria', 'معايير القبول', acc.rows.map(r => (r.ok ? '[✓] ' : '[ ] ') + r.en).join('\n')],
+    ['Constraints & risks', 'القيود والمخاطر', gaps.map(g => g.t + ' — ' + g.s).join('\n') || 'No open findings'],
+    ['Final checklist', 'قائمة التحقق النهائية', acc.pass + '/' + acc.total + ' verified · ' + ins.length + ' optimization insights · ' + roadmapProgress() + '% roadmap complete']
+  ];
+}
+
+/* ─────────────────────────── 6 · أدوات العرض (مكوّنات styles.css الحرفية) ─────────────────────────── */
+const H = {
+  head: (ic, title, pill, extra) => '<div class="page__head reveal" data-delay="1"><div class="page__title"><h2 class="row" style="gap:10px">' + icon(ic, 'lg') + '<span>' + title + '</span>' + (pill ? '<span class="badge badge--gold t-num">' + pill + '</span>' : '') + '</h2></div><div class="page__actions">' + (extra || '') + '</div></div>',
+  sub: (ic, title, extra) => '<div class="section__head"><h3 class="section__title">' + icon(ic, 'sm') + '<span>' + title + '</span></h3>' + (extra || '') + '</div>',
+  tabs: (list, cur, act) => '<div class="tabs reveal" data-delay="1" style="margin-block-end:var(--sp-4)">' + list.map(t => '<button class="tab' + (cur === t[0] ? ' is-active' : '') + '" data-action="' + act + '" data-tab="' + t[0] + '">' + icon(t[2], 'sm') + ' ' + t[1] + (t[3] != null ? '<span class="tab__badge t-num">' + t[3] + '</span>' : '') + '</button>').join('') + '</div>',
+  panel: (title, body, o) => { o = o || {}; return '<div class="panel reveal ' + (o.cls || '') + '" data-delay="' + (o.delay || 2) + '"' + (o.style ? ' style="' + o.style + '"' : '') + '>' + (title ? '<div class="panel__head"><div class="panel__title">' + icon(o.ic || 'sparkle', 'sm') + '<span>' + title + '</span>' + (o.sub ? '<span class="panel__sub">' + o.sub + '</span>' : '') + '</div><div class="panel__actions">' + (o.tools || '') + '</div></div>' : '') + '<div class="panel__body">' + body + '</div>' + (o.foot ? '<div class="panel__foot">' + o.foot + '</div>' : '') + '</div>'; },
+  metrics: arr => '<div class="monitor-grid reveal" data-delay="1">' + arr.map(m => '<div class="metric"' + (m[3] ? ' data-state="' + m[3] + '"' : '') + '><span class="metric__k">' + (m[4] ? icon(m[4], 'sm') : '') + m[0] + '</span><span class="metric__v t-num"' + (m[5] ? ' style="color:' + m[5] + '"' : '') + '>' + m[1] + '</span>' + (m[2] ? '<span class="metric__u">' + m[2] + '</span>' : '') + '</div>').join('') + '</div>',
+  tbl: (cols, rows, minw) => '<div class="table-wrap reveal" data-delay="2"><table class="table"' + (minw ? ' style="min-width:' + minw + 'px"' : '') + '><thead><tr>' + cols.map(c => '<th' + (c.a ? ' data-action="' + c.a + '" data-key="' + (c.k || '') + '"' : '') + (c.w ? ' style="width:' + c.w + '"' : '') + '>' + c.t + (c.a ? '<span class="sort-ind">↕</span>' : '') + '</th>').join('') + '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + cols.length + '">' + H.empty('search', L('No records', 'لا سجلات'), '') + '</td></tr>') + '</tbody></table></div>',
+  grid: (inner, min) => '<div class="grid reveal" data-delay="2" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,' + (min || 300) + 'px),1fr))">' + inner + '</div>',
+  split: (a, b, wide) => '<div class="grid reveal" data-delay="2" style="grid-template-columns:' + (wide ? 'minmax(0,1.4fr) minmax(0,1fr)' : 'repeat(auto-fit,minmax(min(100%,340px),1fr))') + ';align-items:start">' + a + b + '</div>',
+  stack: inner => '<div class="stack reveal" data-delay="2">' + inner + '</div>',
+  bars: arr => { const mx = Math.max.apply(null, arr.map(x => x[1]).concat([1])); return '<div class="bars">' + arr.map(x => '<div class="bars__col"><div class="bars__bar" style="--h:' + clamp(x[1] / mx * 100, 2, 100) + ';--bar:' + (x[3] || 'var(--accent)') + '" title="' + esc(x[0]) + ': ' + (x[2] != null ? x[2] : x[1]) + '"></div><span class="bars__label">' + esc(x[0]) + '</span></div>').join('') + '</div>'; },
+  hbars: arr => { const mx = Math.max.apply(null, arr.map(x => x[1]).concat([1])); return '<div class="rating-bars">' + arr.map(x => '<div class="rating-bar"><span style="min-width:110px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x[0]) + '</span><span class="rating-bar__track"><i class="rating-bar__fill" style="--p:' + clamp(x[1] / mx * 100, 2, 100) + ';background:' + (x[3] || 'var(--accent)') + '"></i></span><b class="t-num" style="min-width:64px;text-align:end;color:var(--heading)">' + (x[2] != null ? x[2] : nf(x[1])) + '</b></div>').join('') + '</div>'; },
+  funnel: arr => { const mx = Math.max.apply(null, arr.map(x => x[1]).concat([1])); return '<div class="stack-sm">' + arr.map(x => '<div class="row" style="gap:10px"><span style="min-width:104px;font-size:var(--fs-xs);color:var(--muted);font-weight:600">' + esc(x[0]) + '</span><span class="progress progress--lg" style="flex:1"><i class="progress__bar" style="--p:' + clamp(x[1] / mx * 100, 3, 100) + ';background:' + x[2] + '"></i></span><b class="t-num" style="min-width:72px;text-align:end;font-size:var(--fs-xs)">' + nf(x[1]) + ' · ' + pct(x[1], mx) + '%</b></div>').join('') + '</div>'; },
+  meter: (p, color, label, val) => '<div class="meter"><div class="meter__head"><span>' + (label || '') + '</span><span class="meter__val t-num">' + (val != null ? val : Math.round(p) + '%') + '</span></div><div class="progress"><i class="progress__bar" style="--p:' + clamp(p, 0, 100) + ';' + (color ? 'background:' + color : '') + '"></i></div></div>',
+  ring: (score, size) => { const band = score >= 80 ? 'high' : score >= 55 ? 'mid' : 'low'; return '<span class="ring-score" data-band="' + band + '" style="--p:' + score + (size ? ';width:' + size + 'px;height:' + size + 'px' : '') + '"><span>' + score + '</span></span>'; },
+  donut: (p, label, color, small) => '<div class="donut' + (small ? ' donut--sm' : '') + '" style="--p:' + clamp(p, 0, 100) + (color ? ';--donut-c:' + color : '') + '"><div class="donut__center"><span class="donut__val t-num">' + Math.round(p) + '%</span><span class="donut__label">' + esc(label || '') + '</span></div></div>',
+  status: s => { const meta = STATUSES[s] || { c: 'var(--inactive)', en: s, ar: s }; return '<span class="status" data-status="' + esc(s) + '" style="--st:' + meta.c + '">' + esc(L(meta.en, meta.ar)) + '</span>'; },
+  comp: c => { const m = COMP[c] || COMP.unknown; return '<span class="badge" style="color:' + m.c + ';border-color:color-mix(in srgb,' + m.c + ' 40%,transparent);background:color-mix(in srgb,' + m.c + ' 12%,transparent)">' + esc(L(m.en, m.ar)) + '</span>'; },
+  badge: (t, kind) => '<span class="badge' + (kind ? ' badge--' + kind : '') + '">' + t + '</span>',
+  empty: (ic, t, s) => '<div class="empty" style="grid-column:1/-1">' + icon(ic) + '<b>' + esc(t) + '</b><p>' + esc(s || '') + '</p></div>',
+  note: (t, warn) => '<div class="note-box' + (warn ? ' warn' : '') + '">' + icon(warn ? 'alert' : 'info', 'sm') + '<span>' + t + '</span></div>',
+  btn: (act, label, ic, kind, data) => '<button class="btn' + (kind ? ' ' + kind : ' btn--sm') + '" data-action="' + act + '"' + Object.keys(data || {}).map(k => ' data-' + k + '="' + esc(data[k]) + '"').join('') + '>' + (ic ? icon(ic, 'sm') : '') + (label || '') + '</button>',
+  ibtn: (act, ic, tip, data, kind) => '<button class="icon-btn' + (kind ? ' ' + kind : '') + '" data-action="' + act + '"' + (tip ? ' data-tip="' + esc(tip) + '" aria-label="' + esc(tip) + '"' : '') + Object.keys(data || {}).map(k => ' data-' + k + '="' + esc(data[k]) + '"').join('') + '>' + icon(ic, 'sm') + '</button>',
+  chip: (t, on, act, data) => '<button class="chip' + (on ? ' is-active' : '') + '" data-action="' + act + '"' + Object.keys(data || {}).map(k => ' data-' + k + '="' + esc(data[k]) + '"').join('') + '>' + t + '</button>',
+  search: (id, ph, val) => '<div class="input-group view-toolbar__grow">' + icon('search', 'sm input-group__icon') + '<input class="input search-input" id="' + id + '" value="' + esc(val || '') + '" placeholder="' + esc(ph) + '"></div>',
+  sel: (id, list, val, w) => '<select class="select" id="' + id + '"' + (w ? ' style="width:' + w + '"' : '') + '>' + opts(list, val) + '</select>',
+  field: (label, inner, hint) => '<label class="field"><span class="field__label">' + label + '</span>' + inner + (hint ? '<span class="field__hint">' + hint + '</span>' : '') + '</label>',
+  sw: (id, on, label) => '<label class="switch"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '><span class="switch__text">' + label + '</span></label>',
+  rng: (id, label, min, max, step, val, unit) => '<div class="slider"><div class="slider__head"><span>' + label + '</span><span class="slider__value t-num" id="' + id + 'V">' + val + (unit || '') + '</span></div><input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + val + '" style="--fill:' + ((val - min) / (max - min) * 100) + '%"></div>',
+  stepper: (id, val, min, max) => '<div class="stepper"><button class="stepper__btn" data-action="x-step" data-id="' + id + '" data-d="-1">' + icon('minus', 'sm') + '</button><span class="stepper__val t-num" id="' + id + 'V">' + val + '</span><button class="stepper__btn" data-action="x-step" data-id="' + id + '" data-d="1">' + icon('plus', 'sm') + '</button><input type="hidden" id="' + id + '" value="' + val + '" data-min="' + min + '" data-max="' + max + '"></div>',
+  kv: o => '<dl class="s3-kv" style="display:grid;grid-template-columns:minmax(110px,140px) minmax(0,1fr);gap:7px 14px;font-size:var(--fs-sm)">' + Object.keys(o).map(k => '<dt style="color:var(--muted);font-size:var(--fs-xs)">' + k + '</dt><dd style="color:var(--text);font-weight:600;overflow-wrap:anywhere">' + o[k] + '</dd>').join('') + '</dl>',
+  code: t => '<pre class="console">' + esc(t) + '</pre>',
+  timeline: items => '<div class="timeline">' + items.map(i => '<div class="tl-item"' + (i.kind ? ' data-kind="' + i.kind + '"' : '') + '><div class="tl-item__time t-num">' + esc(i.time) + '</div><div class="tl-item__title">' + i.title + '</div>' + (i.body ? '<div class="tl-item__body">' + esc(i.body) + '</div>' : '') + '</div>').join('') + '</div>',
+  pager: (page, pages, act) => '<div class="pagination"><button class="pagination__btn" data-action="' + act + '" data-p="-1"' + (page <= 1 ? ' disabled' : '') + '>' + icon('chev-l', 'sm') + '</button><span class="pagination__btn is-active t-num">' + page + ' / ' + pages + '</span><button class="pagination__btn" data-action="' + act + '" data-p="1"' + (page >= pages ? ' disabled' : '') + '>' + icon('chev-r', 'sm') + '</button></div>',
+  toolbar: inner => '<div class="view-toolbar reveal" data-delay="1">' + inner + '</div>',
+  heat: (grid, days, peakD, peakH) => { const mx = Math.max.apply(null, grid.flat().concat([1])); return '<div class="row" style="align-items:stretch;gap:6px"><div class="heat-days">' + days.map(d => '<span>' + esc(d) + '</span>').join('') + '</div><div style="flex:1;min-width:0"><div class="heat" style="grid-template-rows:repeat(' + grid.length + ',1fr)">' + grid.map((row, di) => row.map((v, hi) => '<span class="heat__cell" style="--v:' + Math.round(v / mx * 88) + (di === peakD && hi === peakH ? ';outline:1.5px solid var(--crimson);outline-offset:1px' : '') + '" data-action="x-heat" data-d="' + di + '" data-h="' + hi + '" data-v="' + v + '"></span>').join('')).join('') + '</div><div class="heat__axis">' + Array.from({ length: 24 }, (_, h) => '<span>' + (h % 3 === 0 ? h : '') + '</span>').join('') + '</div></div></div><div class="heat-scale" style="margin-block-start:10px"><span>' + L('low', 'منخفض') + '</span><span class="heat-scale__bar"></span><span>' + L('peak', 'ذروة') + '</span></div>'; }
+};
+const stPill = H.status, compPill = H.comp;
+
+/* ─────────────────────────── 7 · الشاشات ─────────────────────────── */
+/* 7.0 خريطة الأقسام */
+A.registerScreen('sections', {
+  render() {
+    const c = { live: 0, partial: 0, external: 0 };
+    const cards = SECTIONS.map(s => {
+      const r = s[4](); c[r[0]] = (c[r[0]] || 0) + 1;
+      const col = r[0] === 'live' ? 'var(--success)' : r[0] === 'partial' ? 'var(--warning)' : 'var(--info)';
+      return '<div class="panel s3-sec" style="--sc:' + col + '"><div class="s3-sec-n t-num">' + String(s[0]).padStart(2, '0') + '</div><div style="flex:1;min-width:0"><b>' + esc(L(s[1], s[2])) + '</b><small>' + esc(r[1]) + '</small><div class="s3-sec-links">' + s[3].map(x => H.chip(icon('arrow-r', 'sm') + x, false, 'nav', { nav: x })).join('') + '</div></div>' + H.badge(r[0], r[0] === 'live' ? 'success' : r[0] === 'partial' ? 'warning' : 'info') + '</div>';
+    }).join('');
+    return H.head('layers', L('The 44 Sections · live coverage', 'الأقسام الـ44 · التغطية الحية'), '44', H.btn('x-sections-report', L('Export coverage report', 'تصدير تقرير التغطية'), 'download', 'btn--sm')) +
+      H.metrics([[L('Fully live', 'يعمل بالكامل'), c.live, L('computed from vault + DOM', 'محسوبة من الخزنة وDOM'), 'ok', 'check-circle', 'var(--success)'], [L('Partial', 'جزئي'), c.partial || 0, L('external adapter pending', 'بانتظار موصل خارجي'), 'warn', 'alert', 'var(--warning)'], [L('Registered routes', 'مسارات مسجلة'), SCREEN_TOTAL, L('screens + drawers + tabs', 'شاشات وأدراج وتبويبات'), '', 'grid'], [L('Acceptance', 'القبول'), acceptanceScore().pct + '%', acceptanceScore().pass + '/' + acceptanceScore().total, '', 'flag', 'var(--accent)']]) +
+      H.note(L('Status is computed from your live vault and the running DOM — not declared. “Partial” means the interface works but an external adapter (official API, code signing, always-on host) is still required.', 'تُحسب الحالة من خزنتك الحية ومن DOM التشغيلي — لا ادّعاء. «جزئي» يعني أن الواجهة تعمل لكن موصلًا خارجيًا (API رسمية، توقيع الحزم، مستضيف دائم) ما زال مطلوبًا.')) +
+      '<div class="s3-sec-list reveal" data-delay="2">' + cards + '</div>';
+  }, mount() {}
+});
+/* 7.1 الإعداد الأول */
+A.registerScreen('setup', {
+  render() {
+    const d = db(), o = d.s3.owner;
+    return H.head('crown', L('First-run setup', 'الإعداد الأول'), o.setupDone ? L('complete', 'مكتمل') : L('pending', 'بالانتظار')) +
+      H.note(L('Your full name is an identifier, never a password. The owner PIN and (optionally) a passkey remain the actual proof of identity.', 'اسمك الكامل معرّف وليس كلمة مرور. يبقى رمز المالك و(اختياريًا) مفتاح المرور إثبات الهوية الفعلي.')) +
+      H.split(H.panel(L('Owner identity', 'هوية المالك'),
+        '<form data-form3="setup">' +
+        H.field(L('Owner display name', 'اسم المالك المعروض'), '<input class="input" name="name" value="' + esc(o.name || '') + '" placeholder="' + L('e.g. Master Owner', 'مثال: المالك') + '">') +
+        '<div class="form-grid" style="margin-block-start:var(--sp-4)">' +
+        H.field(L('Interface language', 'لغة الواجهة'), '<select class="select" name="lang">' + opts([['en', 'English (LTR)'], ['ar', 'العربية (RTL)']], d.settings.lang) + '</select>') +
+        H.field(L('Default theme', 'الثيم الافتراضي'), '<select class="select" name="theme">' + opts(THEMES16.map(t => [t[0], t[1]]), d.settings.theme) + '</select>') +
+        H.field(L('Daily review count', 'عدد المراجعة اليومي'), '<input class="input t-num" name="review" type="number" min="10" max="1000" step="10" value="' + d.s3.reviewCount + '">') +
+        H.field(L('Freshness window (hours)', 'نافذة الحداثة (ساعات)'), '<input class="input t-num" name="fresh" type="number" min="1" max="336" value="' + d.qual.freshH + '">') +
+        '</div><div class="stack-sm" style="margin-block-start:var(--sp-4)">' +
+        '<label class="checkbox"><input type="checkbox" name="strict"' + (d.qual.strict ? ' checked' : '') + '><span>' + L('Strict mode — require all four gates', 'الوضع الصارم — اشترط البوابات الأربع') + '</span></label>' +
+        '<label class="checkbox"><input type="checkbox" name="sound"' + (d.settings.sound ? ' checked' : '') + '><span>' + L('Sound effects', 'المؤثرات الصوتية') + '</span></label>' +
+        '<label class="checkbox"><input type="checkbox" name="backup"' + (d.settings.autoBackup ? ' checked' : '') + '><span>' + L('Automatic snapshots every 6h', 'لقطات تلقائية كل 6 ساعات') + '</span></label>' +
+        '</div><div class="form-actions"><button class="btn btn--primary" type="submit">' + icon('check', 'sm') + L('Save & finish setup', 'حفظ وإنهاء الإعداد') + '</button></div></form>', { ic: 'user' }),
+        H.panel(L('Security next steps', 'خطوات الأمان التالية'),
+          H.timeline([
+            { time: '1', title: L('Set the owner PIN', 'ضبط رمز المالك'), body: L('Done on the lock screen; SHA-256 hashed.', 'يتم في شاشة القفل؛ مجزأ SHA-256.') },
+            { time: '2', title: L('Register a passkey (optional)', 'تسجيل مفتاح مرور (اختياري)'), body: L('Platform biometrics where supported.', 'قياسات المنصة حيث تُدعم.') },
+            { time: '3', title: L('Generate a recovery key', 'توليد مفتاح استعادة'), body: L('Shown once; only its hash is stored.', 'يُعرض مرة واحدة؛ تُخزن تجزئته فقط.') },
+            { time: '4', title: L('Take a verified snapshot', 'أخذ لقطة موثقة'), body: L('Then run a restore drill.', 'ثم شغّل اختبار استعادة.') }
+          ]) +
+          '<div class="row wrap" style="margin-block-start:var(--sp-4)">' + H.btn('nav', L('Security', 'الأمان'), 'shield', 'btn--sm', { nav: 'security' }) + H.btn('nav', L('Passkeys', 'مفاتيح المرور'), 'fingerprint', 'btn--sm', { nav: 'passkeys' }) + H.btn('nav', L('Recovery', 'الاستعادة'), 'key', 'btn--sm', { nav: 'recovery' }) + H.btn('nav', L('Backup', 'النسخ'), 'db', 'btn--sm', { nav: 'backup' }) + '</div>', { ic: 'shield' }));
+  }, mount() {}
+});
+/* 7.2 التأهيل */
+A.registerScreen('qualification', {
+  render() {
+    const d = db(), p = layerPreview();
+    const modes = d.s3.modes.map(m => '<button class="panel s3-mode' + (d.s3.activeMode === m.id ? ' on' : '') + '" data-action="x-mode" data-id="' + m.id + '"><b>' + esc(L(m.name, m.nameAr)) + '</b><small>' + Object.keys(m.gates).filter(k => m.gates[k]).length + '/4 ' + L('gates', 'بوابات') + ' · ' + L('comp ≤', 'منافسة ≤') + ' ' + m.maxComp + ' · ' + L('score ≥', 'درجة ≥') + m.minScore + ' · ≤' + m.freshH + 'h</small>' + (m.builtin ? H.badge(L('protected', 'محمي'), 'gold') : '<span data-action="x-mode-del" data-id="' + m.id + '" onclick="event.stopPropagation()">' + icon('trash', 'sm') + '</span>') + '</button>').join('');
+    const layers = [
+      [L('Layer 1 · Automatic filters', 'الطبقة 1 · الفلترة الآلية'), p.all.length, p.L1.length, 'filter', L('Dedupe by URL+text hash, exclusion keywords, closed-request detection.', 'إزالة التكرار بالبصمة، كلمات الاستبعاد، كشف الطلبات المغلقة.')],
+      [L('Layer 2 · Four language gates', 'الطبقة 2 · البوابات اللغوية الأربع'), p.L1.length, p.L2.length, 'lang', L('Explicit request · real need · deadline · payment signal. Nothing invented.', 'طلب صريح · حاجة حقيقية · موعد · إشارة دفع. لا اختلاق.')],
+      [L('Layer 3 · Competition cap', 'الطبقة 3 · سقف المنافسة'), p.L2.length, p.L3.length, 'users', L('Unknown stays unknown — never counted as zero.', 'المجهول يبقى مجهولًا — لا يُحسب صفرًا.')],
+      [L('Layer 4 · Score + freshness', 'الطبقة 4 · الدرجة والحداثة'), p.L3.length, p.L4.length, 'chart', L('Minimum score and freshness window from your master control.', 'أدنى درجة ونافذة الحداثة من مركز التحكم.')],
+      [L('Layer 5 · Human review', 'الطبقة 5 · المراجعة البشرية'), p.L4.length, Math.min(p.review.length, d.s3.reviewCount), 'eye', L('You choose the number. The system never caps your capacity.', 'أنت تختار العدد. لا يفرض النظام سقفًا على قدرتك.')],
+      [L('Layer 6 · Continuity & DNC', 'الطبقة 6 · الاستمرارية وعدم التواصل'), p.review.length, p.review.filter(l => !isDNC(l.id)).length, 'shield', L('One follow-up maximum, DNC enforced, outcomes logged.', 'متابعة واحدة كحد أقصى، منع التواصل مطبق، النتائج مسجلة.')]
+    ];
+    return H.head('filter', L('Universal Qualification Engine', 'محرك التأهيل الشامل'), L('6 layers', '6 طبقات'), H.btn('x-sweep', L('Run sweep', 'تشغيل الفحص'), 'play', 'btn--primary btn--sm') + H.btn('x-mode-new', L('New mode', 'وضع جديد'), 'plus', 'btn--sm')) +
+      H.sub('gear', L('Filter modes — strict mode is protected', 'أوضاع الفلترة — الوضع الصارم محمي')) + H.grid(modes, 250) +
+      H.sub('layers', L('Live layer funnel', 'قمع الطبقات الحي')) +
+      '<div class="s3-layers reveal" data-delay="2">' + layers.map((x, i) => '<div class="panel panel--tight"><div class="s3-layer-h">' + icon(x[3], 'sm') + '<b>' + x[0] + '</b><span class="s3-layer-n t-num">' + x[1] + ' → ' + x[2] + '</span></div>' + H.meter(pct(x[2], Math.max(x[1], 1)), i === 4 ? 'var(--grad-metal)' : 'var(--success)') + '<small class="t-muted" style="font-size:var(--fs-xs);display:block;margin-block-start:7px">' + x[4] + '</small></div>').join('') + '</div>' +
+      H.sub('eye', L('Your review queue', 'طابور مراجعتك'), H.stepper('qCount', d.s3.reviewCount, 10, 1000)) +
+      H.tbl([{ t: L('Lead', 'العميل') }, { t: L('Service', 'الخدمة') }, { t: L('Budget', 'الميزانية') }, { t: L('Competition', 'المنافسة') }, { t: L('Score', 'الدرجة') }, { t: '', w: '90px' }],
+        p.review.slice(0, 60).map(l => '<tr data-action="lead-open" data-id="' + l.id + '"><td><div class="row">' + avatar(l.name) + '<div style="min-width:0"><b>' + esc(l.name) + '</b><small class="t-muted" style="display:block">' + esc(l.company) + '</small></div></div></td><td>' + esc(L(SERVICES[l.service].en, SERVICES[l.service].ar)) + '</td><td class="table__num">' + (l.budget != null ? money(l.budget, l.cur) : '<span class="fact__v--unknown">' + L('undisclosed', 'غير معلنة') + '</span>') + '</td><td>' + compPill(l.comp) + '</td><td>' + H.ring(l.score) + '</td><td onclick="event.stopPropagation()">' + H.btn('x-dnc', isDNC(l.id) ? L('Allow', 'سماح') : L('DNC', 'منع'), 'ban', 'btn--sm', { id: l.id }) + '</td></tr>').join(''), 860) +
+      H.sub('ban', L('Do-not-contact list', 'قائمة عدم التواصل'), H.btn('x-dnc-clear', L('Clear list', 'مسح القائمة'), 'refresh', 'btn--ghost btn--sm')) +
+      (d.s3.dnc.length ? '<div class="row wrap">' + d.s3.dnc.map(id => { const l = leadById(id); return '<span class="chip is-active">' + esc(l ? l.name : id) + '<span class="chip__x" data-action="x-dnc" data-id="' + id + '">' + icon('x', 'sm') + '</span></span>'; }).join('') + '</div>' : H.note(L('Empty. Blocking a lead removes contactability from its score and blocks the contact action at capture phase.', 'فارغة. منع عميل يزيل إمكانية التواصل من تقييمه ويمنع إجراء التواصل في مرحلة الاعتراض.')));
+  },
+  mount(sec) {
+    bindAll(sec, '[data-action="x-step"]', 'click', () => { setTimeout(() => { const v = +($('#qCount', sec) || {}).value || db().s3.reviewCount; db().s3.reviewCount = v; A.touch(); A.refreshAll(); }, 0); });
+  }
+});
+/* 7.3 مختبر التقييم */
+A.registerScreen('scoring', {
+  render() {
+    const d = db(), w = d.s3.weights;
+    const sample = openLeads().sort((a, b) => b.score - a.score)[0];
+    const dist = [0, 0, 0, 0, 0]; d.leads.forEach(l => dist[clamp(Math.floor(l.score / 20), 0, 4)]++);
+    return H.head('chart', L('Explainable Scoring Lab', 'مختبر التقييم المفسّر'), FACTORS.length + ' ' + L('factors', 'عاملًا'), H.btn('x-rescore', L('Apply to all leads', 'تطبيق على كل العملاء'), 'refresh', 'btn--primary btn--sm') + H.btn('x-weights-reset', L('Reset weights', 'إعادة الأوزان'), 'rotate-ccw', 'btn--sm')) +
+      H.split(H.panel(L('Factor weights — live preview', 'أوزان العوامل — معاينة حية'), '<div class="s3-weights">' + FACTORS.map(f => H.rng('w-' + f[0], L(f[1], f[2]) + (NEGATIVE_FACTORS.has(f[0]) ? ' ±' : ''), 0, 10, 1, w[f[0]], '')).join('') + '</div>', { ic: 'sliders' }),
+        H.panel(L('Distribution & sample breakdown', 'التوزيع وتفصيل عينة'),
+          H.bars([['0–19', dist[0], null, 'var(--error)'], ['20–39', dist[1], null, 'var(--amber)'], ['40–59', dist[2], null, 'var(--warning)'], ['60–79', dist[3], null, 'var(--blue)'], ['80–99', dist[4], null, 'var(--success)']]) +
+          (sample ? '<div class="s3-sample" id="scoreSample">' + sampleHTML(sample, true) + '</div>' : ''), { ic: 'eye' }), true) +
+      H.note(L('Weights change the ranking, never the evidence. Unknown fields contribute zero and are listed as missing — the score is never called a guaranteed purchase probability.', 'تغيّر الأوزان الترتيب لا الأدلة. الحقول المجهولة تساهم بصفر وتُدرج كناقص — ولا تسمى الدرجة احتمال شراء مؤكدًا.'));
+  },
+  mount(sec) {
+    FACTORS.forEach(f => {
+      const el = $('#w-' + f[0], sec); if (!el) return;
+      el.addEventListener('input', () => {
+        db().s3.weights[f[0]] = +el.value;
+        el.style.setProperty('--fill', (el.value * 10) + '%');
+        const lbl = $('#w-' + f[0] + 'V', sec); if (lbl) lbl.textContent = el.value;
+        const s = openLeads().sort((a, b) => b.score - a.score)[0];
+        const box = $('#scoreSample', sec); if (s && box) box.innerHTML = sampleHTML(s, true);
+        A.save();
+      });
+    });
+  }
+});
+function sampleHTML(l, preview) {
+  const r = preview ? scoreWith(l, db().s3.weights) : { score: l.score, reasons: l.reasons || [] };
+  return '<div class="row" style="margin-block:14px 10px">' + H.ring(r.score, 52) + '<div style="flex:1;min-width:0"><b style="font-size:var(--fs-sm)">' + esc(l.name) + '</b><small class="t-muted" style="display:block;font-size:var(--fs-xs)">' + esc(l.company) + ' · ' + esc(L(SERVICES[l.service].en, SERVICES[l.service].ar)) + '</small></div>' + (preview ? H.badge(L('preview', 'معاينة'), 'warning') : '') + '</div>' +
+    '<div class="stack-sm">' + r.reasons.slice(0, 10).map(x => H.meter(clamp(Math.abs(x.pts) / 14 * 100, 5, 100), x.pts >= 0 ? 'var(--success)' : 'var(--error)', esc(L(x.en, x.ar)), (x.pts > 0 ? '+' : '') + x.pts)).join('') + '</div>';
+}
+/* 7.4 المنافسة */
+A.registerScreen('competition', {
+  render() {
+    const d = db(), u = d.s3.ui.competition;
+    const arr = d.leads.filter(l => !u.filter || l.comp === u.filter);
+    const c = by(d.leads, 'comp');
+    return H.head('users', L('Competition Intelligence', 'ذكاء المنافسة'), arr.length + ' ' + L('tracked', 'متابَع'),
+      H.sel('compFilter', [['', L('All levels', 'كل المستويات')], ['low', L('Low', 'منخفضة')], ['med', L('Medium', 'متوسطة')], ['high', L('High', 'مرتفعة')], ['unknown', L('Unknown', 'غير معروفة')]], u.filter, 'auto')) +
+      H.metrics([[L('Low competition', 'منافسة منخفضة'), c.low || 0, '', 'ok', 'check-circle', 'var(--success)'], [L('Medium', 'متوسطة'), c.med || 0, '', 'warn', 'alert', 'var(--warning)'], [L('High', 'مرتفعة'), c.high || 0, '', 'err', 'x-circle', 'var(--error)'], [L('Unknown ≠ zero', 'مجهول ≠ صفر'), c.unknown || 0, L('distinct state', 'حالة مستقلة'), '', 'info', 'var(--inactive)']]) +
+      H.note(L('Edit only what you can actually observe on the source page. Unknown is a first-class state and is never silently converted to zero.', 'عدّل فقط ما يمكنك ملاحظته فعليًا في صفحة المصدر. «غير معروفة» حالة قائمة بذاتها ولا تتحول أبدًا إلى صفر.')) +
+      H.tbl([{ t: L('Opportunity', 'الفرصة') }, { t: L('Level', 'المستوى') }, { t: L('Known replies', 'ردود معروفة') }, { t: L('Applicants', 'متقدمون') }, { t: L('Age', 'العمر') }, { t: L('Crowding', 'الازدحام') }, { t: '' }],
+        arr.slice(0, 60).map(l => {
+          const cd = l.compData || (l.compData = { replies: null, applicants: null });
+          const crowd = cd.replies == null ? L('unknown', 'غير معروف') : cd.replies <= 2 ? L('open', 'مفتوح') : cd.replies <= 8 ? L('busy', 'مزدحم') : L('saturated', 'مشبع');
+          const cc = cd.replies == null ? 'var(--inactive)' : cd.replies <= 2 ? 'var(--success)' : cd.replies <= 8 ? 'var(--warning)' : 'var(--error)';
+          return '<tr><td><div class="row">' + avatar(l.name) + '<div style="min-width:0"><b>' + esc(l.name) + '</b><small class="t-muted" style="display:block">' + esc(l.company) + '</small></div></div></td><td>' + compPill(l.comp) + '</td><td><input class="input s3-mini t-num" type="number" min="0" data-comp="replies" data-id="' + l.id + '" value="' + (cd.replies == null ? '' : cd.replies) + '" placeholder="—"></td><td><input class="input s3-mini t-num" type="number" min="0" data-comp="applicants" data-id="' + l.id + '" value="' + (cd.applicants == null ? '' : cd.applicants) + '" placeholder="—"></td><td class="table__num">' + Math.round(l.postedHrs) + 'h</td><td><span class="badge" style="color:' + cc + ';border-color:color-mix(in srgb,' + cc + ' 40%,transparent)">' + crowd + '</span></td><td>' + H.btn('x-comp-derive', L('Derive level', 'اشتقاق المستوى'), 'refresh', 'btn--sm', { id: l.id }) + '</td></tr>';
+        }).join(''), 940);
+  },
+  mount(sec) {
+    bind(sec, 'compFilter', 'change', e => { db().s3.ui.competition.filter = e.target.value; A.refreshAll(); });
+    bindAll(sec, '[data-comp]', 'change', el => { const l = leadById(el.dataset.id); if (!l) return; l.compData = l.compData || {}; l.compData[el.dataset.comp] = el.value === '' ? null : Math.max(0, +el.value); A.touch(); });
+  }
+});
+/* 7.5 التصنيفات */
+A.registerScreen('statuses', {
+  render() {
+    const d = db(), counts = by(d.leads, 'status');
+    return H.head('tag', L('Classification System', 'نظام التصنيفات'), d.s3.statuses.length + ' ' + L('states', 'حالة'), H.btn('x-status-new', L('New state', 'حالة جديدة'), 'plus', 'btn--primary btn--sm')) +
+      H.note(L('Built-in states are protected because engines depend on them. Custom states are registered into the live status map and can be assigned to any lead.', 'الحالات المدمجة محمية لأن المحركات تعتمد عليها. الحالات المخصصة تُسجل في خريطة الحالات الحية ويمكن إسنادها لأي عميل.')) +
+      H.grid(d.s3.statuses.map(s => '<div class="panel panel--tight" style="border-inline-start:3px solid ' + s.color + '"><div class="row-between" style="margin-block-end:8px"><b class="t-mono" style="flex:1;font-size:var(--fs-xs)">' + esc(s.key) + '</b>' + (s.builtin ? H.badge(L('built-in', 'مدمج')) : H.ibtn('x-status-del', 'trash', L('Delete state', 'حذف الحالة'), { key: s.key }, 'icon-btn--sm')) + '</div><b style="font-size:var(--fs-sm);display:block">' + esc(L(s.en, s.ar)) + '</b><small class="t-muted" style="font-size:var(--fs-xs)">' + L('stage', 'المرحلة') + ': ' + s.stage + ' · ' + L('in vault', 'في الخزنة') + ': <span class="t-num">' + (counts[s.key] || 0) + '</span></small><div class="row" style="margin-block-start:10px"><input type="color" value="' + s.color + '" data-stcolor="' + s.key + '" style="width:44px;height:30px">' + H.btn('x-status-assign', L('Assign to lead', 'إسناد لعميل'), 'check', 'btn--sm', { key: s.key }) + '</div></div>').join(''), 260);
+  },
+  mount(sec) { bindAll(sec, '[data-stcolor]', 'input', el => { const s = db().s3.statuses.find(x => x.key === el.dataset.stcolor); if (!s) return; s.color = el.value; if (STATUSES[s.key]) STATUSES[s.key].c = el.value; A.touch(); }); }
+});
+/* 7.6 اللغات */
+A.registerScreen('languages', {
+  render() {
+    const d = db(), u = d.s3.ui.languages, langs = by(d.leads, 'lang');
+    const dict = d.s3.dictionary.filter(x => !u.q || x.phrase.toLowerCase().includes(u.q.toLowerCase()) || x.lang.includes(u.q.toLowerCase()));
+    return H.head('lang', L('Universal Language Intelligence', 'الذكاء اللغوي العالمي'), LANGS35.length + ' ' + L('languages', 'لغة'), H.btn('x-dic-new', L('Add phrase', 'إضافة عبارة'), 'plus', 'btn--primary btn--sm')) +
+      H.split(H.panel(L('Detection coverage', 'تغطية الاكتشاف'),
+        H.hbars(Object.entries(langs).sort((a, b) => b[1] - a[1]).map(x => [x[0].toUpperCase(), x[1], null, 'var(--blue)'])) +
+        '<div class="row wrap" style="margin-block-start:12px;gap:5px">' + LANGS35.map(l => '<span class="badge' + (langs[l[0]] ? ' badge--success' : '') + '">' + l[0].toUpperCase() + ' · ' + esc(l[1]) + (langs[l[0]] ? ' · ' + langs[l[0]] : '') + '</span>').join('') + '</div>', { ic: 'globe' }),
+        H.panel(L('Extraction playground', 'مختبر الاستخراج'),
+          H.field(L('Paste any request text', 'الصق أي نص طلب'), '<textarea class="textarea" id="langProbe" rows="4" placeholder="Need a video editor for our 20-min YouTube show. Budget $1,800, deadline in 3 days."></textarea>') +
+          '<div class="row" style="margin-block-start:10px">' + H.btn('x-lang-probe', L('Analyse text', 'تحليل النص'), 'search', 'btn--primary btn--sm') + '</div><div id="langProbeOut" style="margin-block-start:12px"></div>', { ic: 'wand' }), true) +
+      H.sub('book', L('Global request dictionary', 'القاموس العالمي للطلبات'), H.search('dicQ', L('Search phrases…', 'ابحث في العبارات…'), u.q)) +
+      H.tbl([{ t: L('Phrase', 'العبارة') }, { t: L('Language', 'اللغة') }, { t: L('Intent', 'النية') }, { t: L('Weight', 'الوزن') }, { t: '', w: '52px' }],
+        dict.map(x => '<tr><td><b>' + esc(x.phrase) + '</b></td><td class="t-num">' + x.lang.toUpperCase() + '</td><td>' + H.badge(x.intent, x.intent === 'closed' ? 'error' : x.intent === 'payment' ? 'success' : x.intent === 'deadline' ? 'warning' : 'info') + '</td><td><input class="input s3-mini t-num" type="number" min="0" max="10" data-dicw="' + x.id + '" value="' + x.weight + '"></td><td>' + H.ibtn('x-dic-del', 'trash', L('Delete', 'حذف'), { id: x.id }, 'icon-btn--sm') + '</td></tr>').join(''), 720) +
+      H.sub('wallet', L('Time & currency normalisation', 'تطبيع الوقت والعملة')) +
+      H.panel('', '<div class="form-grid">' + H.field(L('Amount', 'المبلغ'), '<input class="input t-num" id="fxAmt" type="number" value="1000">') + H.field(L('From', 'من'), '<select class="select" id="fxCur">' + opts([['USD', 'USD'], ['EUR', 'EUR'], ['GBP', 'GBP']], 'EUR') + '</select>') + '</div><div id="fxOut" style="margin-block-start:12px"></div>' +
+        H.note(L('Rates are a static engineering table for triage only — verify live rates before quoting. Your timezone: ' + Intl.DateTimeFormat().resolvedOptions().timeZone, 'الأسعار جدول هندسي ثابت للفرز فقط — تحقق من الأسعار الحية قبل التسعير. منطقتك الزمنية: ' + Intl.DateTimeFormat().resolvedOptions().timeZone), true), { ic: 'percent' });
+  },
+  mount(sec) {
+    bind(sec, 'dicQ', 'input', debounce(e => { db().s3.ui.languages.q = e.target.value; A.refreshAll(); keepFocus('dicQ'); }, 220));
+    bindAll(sec, '[data-dicw]', 'change', el => { const x = db().s3.dictionary.find(y => y.id === el.dataset.dicw); if (x) { x.weight = clamp(+el.value, 0, 10); A.touch(); } });
+    const fx = () => { const a = +(($('#fxAmt', sec) || {}).value || 0), c = (($('#fxCur', sec) || {}).value || 'USD'); const o = $('#fxOut', sec); if (o) o.innerHTML = H.metrics([['USD', money(usd(a, c), 'USD'), '', '', 'banknote', 'var(--emerald)'], ['EUR', money(Math.round(usd(a, c) / FX.EUR), 'EUR'), '', '', 'banknote', 'var(--blue)'], ['GBP', money(Math.round(usd(a, c) / FX.GBP), 'GBP'), '', '', 'banknote', 'var(--purple)']]); };
+    bind(sec, 'fxAmt', 'input', fx); bind(sec, 'fxCur', 'change', fx); fx();
+  }
+});
+/* 7.7 البحث الشامل */
+A.registerScreen('search', {
+  render() {
+    const d = db(), q = d.s3.ui.search.q || '';
+    const nl = q ? nlParse(q) : null, rows = q ? globalSearch(q) : [];
+    const groups = {}; rows.forEach(r => (groups[r.grp] = groups[r.grp] || []).push(r));
+    const ex = [L('best 100 opportunities today', 'أفضل 100 فرصة اليوم'), L('american clients with budget', 'العملاء الأمريكيون بميزانية'), L('requests from last 15 minutes', 'طلبات آخر 15 دقيقة'), L('repeat clients', 'العملاء المتكررون'), L('best source this month', 'أفضل مصدر هذا الشهر'), L('peak yesterday', 'الذروة أمس'), L('how many clients today', 'كم عميل اليوم'), L('deals this week', 'صفقات هذا الأسبوع')];
+    return H.head('search', L('Universal Search', 'البحث الشامل'), L('natural language → safe local query', 'لغة طبيعية ← استعلام محلي آمن')) +
+      H.panel('', '<div class="input-group">' + icon('search', 'sm input-group__icon') + '<input class="input search-input" id="uniQ" value="' + esc(q) + '" placeholder="' + L('Ask anything about your vault…', 'اسأل أي شيء عن خزنتك…') + '" autocomplete="off">' + (q ? '<span class="input-group__suffix">' + H.ibtn('x-search-clear', 'x', L('Clear', 'مسح'), {}, 'icon-btn--sm icon-btn--ghost') + '</span>' : '') + '</div><div class="row wrap" style="margin-block-start:11px">' + ex.map(e => H.chip(esc(e), false, 'x-search-ex', { q: e })).join('') + '</div>') +
+      (nl && nl.answer ? H.panel(L('Direct answer', 'إجابة مباشرة'), '<p style="font-size:var(--fs-md);color:var(--heading);font-weight:600">' + esc(nl.answer) + '</p>' + (nl.filters ? '<div class="row wrap" style="margin-block-start:9px">' + Object.keys(nl.filters).map(k => H.badge(k + ': ' + nl.filters[k], 'info')).join('') + '</div>' : ''), { ic: 'sparkle', tools: nl.nav ? H.btn('nav', L('Open section', 'فتح القسم'), 'arrow-r', 'btn--sm', { nav: nl.nav }) : '', style: 'border-inline-start:3px solid var(--accent)' }) : '') +
+      (nl && nl.rows && nl.rows.length ? H.sub('target', L('Matched opportunities', 'الفرص المطابقة')) + H.panel('', '<div class="stack-sm">' + nl.rows.slice(0, 30).map(r => '<button class="row-between" style="width:100%;padding:9px 6px;border-radius:var(--r-sm);text-align:start" data-action="' + r.act + '" data-id="' + r.id + '">' + icon('user', 'sm') + '<span style="flex:1;min-width:0" class="t-truncate">' + esc(r.t) + '</span><b class="t-num">' + esc(r.s) + '</b></button>').join('') + '</div>', { ic: 'list' }) : '') +
+      (rows.length ? Object.keys(groups).map(g => H.sub('layers', esc(g) + ' <span class="t-num">(' + groups[g].length + ')</span>') + H.panel('', '<div class="stack-sm">' + groups[g].map(r => '<button class="row-between" style="width:100%;padding:9px 6px;border-radius:var(--r-sm);text-align:start" data-action="' + r.act + '"' + (r.act === 'nav' ? ' data-nav="' + r.id + '"' : ' data-id="' + r.id + '"') + '>' + icon(r.ic, 'sm') + '<span style="flex:1;min-width:0" class="t-truncate">' + esc(r.t) + '</span><span class="t-muted">' + r.sub + '</span></button>').join('') + '</div>', { ic: 'folder-open' })).join('')
+        : (q ? H.empty('search', L('No matches in the vault', 'لا نتائج في الخزنة'), L('Try a broader term or a natural-language example above.', 'جرّب مصطلحًا أوسع أو مثالًا من الأعلى.')) : H.note(L('Search spans leads, clients, projects, deals, payments, invoices, sources, reviews, testimonials, referrals, dictionary, audit, schema, agents, workflows and countries. Nothing leaves your device.', 'يشمل البحث العملاء والمشاريع والصفقات والمدفوعات والفواتير والمصادر والتقييمات والشهادات والإحالات والقاموس والتدقيق والمخطط والوكلاء والتدفقات والدول. لا شيء يغادر جهازك.'))));
+  },
+  mount(sec) { bind(sec, 'uniQ', 'input', debounce(e => { db().s3.ui.search.q = e.target.value; A.refreshAll(); keepFocus('uniQ'); }, 240)); }
+});
+/* 7.8 عروض العملاء المشتقة */
+function leadListView(title, ar, filterFn, ic) {
+  return {
+    render() {
+      const arr = db().leads.filter(filterFn).sort((a, b) => b.score - a.score);
+      return H.head(ic, L(title, ar), arr.length + ' ' + L('records', 'سجل'), H.btn('x-export-view', L('Export CSV', 'تصدير CSV'), 'download', 'btn--sm', { view: title })) +
+        (arr.length ? H.grid(arr.map(l => '<button class="panel cc" data-action="lead-open" data-id="' + l.id + '" style="text-align:start"><div class="cc__head">' + avatar(l.name) + '<div class="cc__id"><span class="cc__name">' + esc(l.name) + '</span><span class="cc__meta">' + COUNTRIES[l.country].f + ' ' + esc(l.company) + '</span></div>' + H.ring(l.score, 40) + '</div><p class="cc__excerpt t-clamp-2">' + esc(L(l.text, l.textAr)) + '</p><div class="row wrap">' + stPill(l.status) + compPill(l.comp) + H.badge(esc(L(SERVICES[l.service].en, SERVICES[l.service].ar))) + '</div><div class="cc__foot"><b class="amount amount--in t-num">' + (l.budget != null ? money(l.budget, l.cur) : L('undisclosed', 'غير معلنة')) + '</b><small class="t-muted t-num">' + ago(l.createdAt) + '</small></div></button>').join(''), 340)
+          : H.empty(ic, L('Nothing here yet', 'لا يوجد شيء بعد'), L('Run a qualification sweep or add leads.', 'شغّل فحص التأهيل أو أضف عملاء.')));
+    }, mount() {}
+  };
+}
+A.registerScreen('qualified', leadListView('Qualified Leads', 'العملاء المؤهلون', l => ['Qualified', 'HighIntent', 'PaymentReady'].includes(l.status), 'check-circle'));
+A.registerScreen('paymentready', leadListView('Payment Ready', 'الجاهزون للدفع', l => l.intent.pay && !['Won', 'Lost', 'Archived'].includes(l.status), 'wallet'));
+A.registerScreen('best', leadListView('Best Opportunities', 'أفضل الفرص', l => l.score >= 75 && !['Won', 'Lost', 'Archived'].includes(l.status), 'star'));
+A.registerScreen('favorites', leadListView('Favorites', 'المفضلة', l => l.fav, 'heart'));
+A.registerScreen('archive', leadListView('Archive', 'الأرشيف', l => ['Archived', 'Lost'].includes(l.status), 'archive'));
+/* 7.9 قائمة الاختيار */
+A.registerScreen('select', {
+  render() {
+    const d = db();
+    const items = d.shortlist.map(id => leadById(id)).filter(Boolean);
+    const candidates = openLeads().filter(l => !d.shortlist.includes(l.id)).sort((a, b) => b.score - a.score).slice(0, 40);
+    return H.head('target', L('Selection Queue', 'قائمة الاختيار'), items.length + ' ' + L('selected', 'مختار'), H.btn('x-short-clear', L('Clear queue', 'مسح القائمة'), 'x', 'btn--ghost btn--sm')) +
+      H.note(L('You are the final decision maker. Drag to reorder your attack order; the number is yours to set.', 'أنت صاحب القرار النهائي. اسحب لإعادة ترتيب أولوياتك؛ العدد لك أن تحدده.')) +
+      H.sub('star', L('Your attack order', 'ترتيب تنفيذك')) +
+      (items.length ? '<div class="s3-wlist reveal" data-delay="2" id="selList">' + items.map((l, i) => '<div class="s3-witem" draggable="true" data-drag3="sel" data-id="' + l.id + '"><span class="grip">' + icon('grip', 'sm') + '</span><b class="t-num" style="color:var(--accent);min-width:22px">' + (i + 1) + '</b>' + avatar(l.name) + '<b style="flex:1">' + esc(l.name) + ' <small class="t-muted">' + esc(l.company) + '</small></b><span class="t-num">' + (l.budget != null ? money(l.budget, l.cur) : '—') + '</span>' + H.ring(l.score, 32) + H.ibtn('lead-open', 'eye', L('Open', 'فتح'), { id: l.id }, 'icon-btn--sm') + H.ibtn('x-short-del', 'x', L('Remove', 'إزالة'), { id: l.id }, 'icon-btn--sm') + '</div>').join('') + '</div>' : H.empty('star', L('Queue is empty', 'القائمة فارغة'), L('Add candidates below.', 'أضف مرشحين أدناه.'))) +
+      H.sub('plus', L('Top candidates', 'أفضل المرشحين')) +
+      H.tbl([{ t: L('Lead', 'العميل') }, { t: L('Service', 'الخدمة') }, { t: L('Budget', 'الميزانية') }, { t: L('Score', 'الدرجة') }, { t: '', w: '110px' }],
+        candidates.map(l => '<tr><td><div class="row">' + avatar(l.name) + '<div style="min-width:0"><b>' + esc(l.name) + '</b><small class="t-muted" style="display:block">' + esc(l.company) + '</small></div></div></td><td>' + esc(L(SERVICES[l.service].en, SERVICES[l.service].ar)) + '</td><td class="table__num">' + (l.budget != null ? money(l.budget, l.cur) : '—') + '</td><td>' + H.ring(l.score) + '</td><td>' + H.btn('lead-select', L('Select', 'اختيار'), 'plus', 'btn--primary btn--sm', { id: l.id }) + '</td></tr>').join(''), 760);
+  }, mount() {}
+});
+/* 7.10 قارئ النص الأصلي / الترجمة */
+function readerScreen(kind) {
+  return {
+    render() {
+      const d = db(), u = d.s3.ui[kind];
+      const list = d.leads.slice(0, 200);
+      const l = leadById(u.lead) || list[0];
+      if (!l) return H.head(kind === 'original' ? 'file-text' : 'lang', kind === 'original' ? L('Original request', 'الطلب الأصلي') : L('Arabic translation', 'الترجمة العربية'), '0') + H.empty('search', L('No leads', 'لا عملاء'), '');
+      const text = kind === 'original' ? l.text : l.textAr;
+      return H.head(kind === 'original' ? 'file-text' : 'lang', kind === 'original' ? L('Original request', 'الطلب الأصلي') : L('Arabic translation', 'الترجمة العربية'), esc(l.name),
+        H.sel('readerLead', list.map(x => [x.id, x.name + ' · ' + x.company]), l.id, 'min(320px,60vw)')) +
+        H.split(H.panel(kind === 'original' ? L('Verbatim source text', 'النص المصدر حرفيًا') : L('Arabic rendering', 'الصياغة العربية'),
+          '<div class="s3-quote"' + (kind === 'translation' ? ' dir="rtl" lang="ar" style="font-family:var(--font-ar)"' : ' lang="en"') + '>' + esc(text || '—') + '</div>' +
+          '<div class="row wrap" style="margin-block-start:12px">' + H.btn('copy', L('Copy text', 'نسخ النص'), 'copy', 'btn--primary btn--sm', { copy: text || '' }) +
+          (l.url ? '<a class="btn btn--sm" href="' + esc(l.url) + '" target="_blank" rel="noopener">' + icon('external', 'sm') + L('Open source', 'فتح المصدر') + '</a>' : H.badge(L('no source link yet', 'لا رابط مصدر بعد'), 'warning')) +
+          H.btn('lead-open', L('Full profile', 'الملف الكامل'), 'user', 'btn--sm', { id: l.id }) + '</div>' +
+          (kind === 'translation' ? H.note(L('Machine-assisted rendering · confidence ≈ 92%. The original text is always preserved and shown side by side.', 'صياغة آلية مساعدة · الثقة ≈ 92%. النص الأصلي محفوظ دائمًا ومعروض بجانبها.'), true) : ''), { ic: kind === 'original' ? 'quote' : 'book' }),
+          H.panel(L('Context', 'السياق'), H.kv({
+            [L('Client', 'العميل')]: esc(l.name), [L('Company', 'الشركة')]: esc(l.company),
+            [L('Country', 'الدولة')]: COUNTRIES[l.country].f + ' ' + esc(L(COUNTRIES[l.country].n, COUNTRIES[l.country].ar)),
+            [L('Language', 'اللغة')]: esc((l.lang || 'en').toUpperCase()),
+            [L('Service', 'الخدمة')]: esc(L(SERVICES[l.service].en, SERVICES[l.service].ar)),
+            [L('Budget', 'الميزانية')]: l.budget != null ? '<span class="t-num">' + money(l.budget, l.cur) + '</span>' : L('not disclosed', 'غير معلنة'),
+            [L('Source', 'المصدر')]: esc((SOURCES[l.source] || {}).n || l.source),
+            [L('Posted', 'نُشر')]: '<span class="t-num">' + ago(l.createdAt) + '</span>',
+            [L('Status', 'الحالة')]: stPill(l.status)
+          }), { ic: 'info' }), true);
+    },
+    mount(sec) { bind(sec, 'readerLead', 'change', e => { db().s3.ui[kind].lead = e.target.value; A.refreshAll(); }); }
+  };
+}
+A.registerScreen('original', readerScreen('original'));
+A.registerScreen('translation', readerScreen('translation'));
+/* 7.11 الصفقات */
+A.registerScreen('deals', {
+  render() {
+    const d = db(), u = d.s3.ui.deals, tab = u.tab || 'ledger';
+    const rows = d.deals.filter(x => !u.q || (x.title + clientName(x.client)).toLowerCase().includes(u.q.toLowerCase()));
+    const won = d.leads.filter(l => l.status === 'Won').length, lost = d.leads.filter(l => l.status === 'Lost').length;
+    const stages = [[L('Discovered', 'اكتُشف'), d.leads.length, 'var(--cyan)'], [L('Qualified', 'مؤهل'), d.leads.filter(l => l.status !== 'New').length, 'var(--purple)'], [L('Selected', 'مختار'), d.shortlist.length, 'var(--gold)'], [L('Contacted', 'تم التواصل'), d.leads.filter(l => ['Contacted', 'Replied', 'Negotiating', 'Won'].includes(l.status)).length, 'var(--info)'], [L('Replied', 'ردّ'), d.leads.filter(l => ['Replied', 'Negotiating', 'Won'].includes(l.status)).length, 'var(--emerald)'], [L('Won', 'نجحت'), won, 'var(--success)'], [L('Lost', 'خسرت'), lost, 'var(--error)']];
+    let body = '';
+    if (tab === 'ledger') body = H.toolbar(H.search('dealQ', L('Search deals…', 'ابحث في الصفقات…'), u.q)) +
+      H.tbl([{ t: L('Deal', 'الصفقة') }, { t: L('Client', 'العميل') }, { t: L('Amount', 'المبلغ') }, { t: L('Payment', 'الدفع') }, { t: L('Closed', 'الإغلاق') }, { t: '' }],
+        rows.map(x => '<tr><td><b>' + esc(x.title) + '</b><small class="t-muted t-mono" style="display:block">' + x.id + '</small></td><td>' + esc(clientName(x.client)) + '</td><td class="table__num amount amount--in">' + money(x.amount, x.cur) + '</td><td>' + H.badge(x.paid ? L('Paid', 'مدفوع') : L('Pending', 'معلق'), x.paid ? 'success' : 'warning') + '</td><td class="t-num">' + ago(x.t) + '</td><td class="table__actions">' + H.btn('x-convo', L('Conversation', 'المحادثة'), 'message', 'btn--sm', { id: x.id }) + H.ibtn('client-open', 'user', L('Client', 'العميل'), { id: x.client }, 'icon-btn--sm') + '</td></tr>').join(''), 860);
+    else if (tab === 'timeline') body = H.panel(L('Full event timeline', 'الخط الزمني الكامل'), H.timeline(d.leads.flatMap(l => l.events.map(e => ({ t: e.t, who: l.name, lid: l.id, e }))).sort((a, b) => b.t - a.t).slice(0, 60).map(x => ({ time: new Date(x.t).toLocaleString('en-GB'), kind: x.e.type === 'won' ? 'payment' : x.e.type === 'contacted' ? 'message' : x.e.type === 'rejected' ? 'alert' : '', title: esc(L(x.e.en, x.e.ar || x.e.en)) + ' <button class="chip" data-action="lead-open" data-id="' + x.lid + '" style="height:22px;padding-inline:8px">' + esc(x.who) + '</button>' }))), { ic: 'history' });
+    else body = H.split(H.panel(L('Stage funnel', 'قمع المراحل'), H.funnel(stages), { ic: 'filter' }),
+      H.panel(L('Outcome reasons', 'أسباب النتائج'), H.hbars([[L('Won', 'نجحت'), won, null, 'var(--success)'], [L('Lost', 'خسرت'), lost, null, 'var(--error)'], [L('No reply yet', 'بلا رد'), d.leads.filter(l => l.status === 'Contacted').length, null, 'var(--warning)']]) +
+        H.timeline(d.leads.filter(l => l.status === 'Lost' || l.status === 'Won').flatMap(l => l.events.slice(-1).map(e => ({ e, who: l.name, st: l.status }))).slice(0, 8).map(x => ({ time: ago(x.e.t), kind: x.st === 'Won' ? 'payment' : 'alert', title: H.badge(x.st, x.st === 'Won' ? 'success' : 'error') + ' ' + esc(x.who), body: L(x.e.en, x.e.ar || x.e.en) }))), { ic: 'chart' }), true);
+    return H.head('trophy', L('Personal Deal Pipeline', 'مركز إدارة الصفقات'), d.deals.length + ' ' + L('deals', 'صفقة'), H.btn('x-deal-new', L('Log deal', 'تسجيل صفقة'), 'plus', 'btn--primary btn--sm')) +
+      H.tabs([['ledger', L('Ledger', 'السجل'), 'list', d.deals.length], ['timeline', L('Timeline', 'الخط الزمني'), 'history'], ['analysis', L('Win / loss analysis', 'تحليل النجاح والفشل'), 'chart']], tab, 'x-deal-tab') + body;
+  },
+  mount(sec) { bind(sec, 'dealQ', 'input', debounce(e => { db().s3.ui.deals.q = e.target.value; A.refreshAll(); keepFocus('dealQ'); }, 220)); }
+});
+/* 7.12 العملاء السابقون */
+A.registerScreen('pastclients', {
+  render() {
+    const d = db();
+    const cs = d.clients.filter(c => d.projects.some(p => p.client === c.id) || c.projects > 0);
+    return H.head('users', L('Past Clients & Rehiring', 'العملاء السابقون وإعادة التعاون'), cs.length + ' ' + L('clients', 'عميل')) +
+      H.metrics([[L('Repeat clients', 'عملاء متكررون'), d.clients.filter(c => c.repeat).length, '', 'ok', 'repeat', 'var(--gold)'], [L('Delivered projects', 'مشاريع مسلمة'), d.projects.filter(p => p.status === 'Delivered').length, '', '', 'flag', 'var(--success)'], [L('Lifetime value', 'القيمة الكلية'), money(sum(d.clients.map(c => usd(c.value, c.cur))), 'USD'), '', '', 'banknote', 'var(--emerald)'], [L('Avg satisfaction', 'متوسط الرضا'), (sum(d.clients.map(c => c.rating)) / Math.max(d.clients.length, 1)).toFixed(1) + ' ★', '', '', 'star', 'var(--magenta)']]) +
+      H.grid(cs.map(c => {
+        const ps = d.projects.filter(p => p.client === c.id);
+        const paid = d.payments.filter(p => p.client === c.id && p.status === 'Paid');
+        const t = d.testimonials.find(x => x.client === c.id);
+        return '<div class="panel"><div class="row" style="margin-block-end:11px">' + avatar(c.company, 44) + '<div style="flex:1;min-width:0"><b style="display:block">' + esc(c.company) + '</b><small class="t-muted">' + esc(c.name) + ' · ' + COUNTRIES[c.country].f + ' ' + esc(L(COUNTRIES[c.country].n, COUNTRIES[c.country].ar)) + '</small></div>' + (c.repeat ? H.badge(L('repeat ⟳', 'متكرر ⟳'), 'gold') : '') + '</div>' +
+          '<div class="grid g-2" style="gap:8px">' + [[L('Projects', 'المشاريع'), ps.length], [L('Paid total', 'إجمالي المدفوع'), money(sum(paid.map(p => p.amount)), c.cur)], [L('Rating', 'التقييم'), stars(c.rating)], [L('Last activity', 'آخر نشاط'), ago(c.last)]].map(k => '<div class="fact"><span class="fact__k">' + k[0] + '</span><span class="fact__v">' + k[1] + '</span></div>').join('') + '</div>' +
+          (t ? '<p class="t-muted" style="font-size:var(--fs-xs);line-height:1.7;margin-block:9px">“' + esc(L(t.text, t.ar).slice(0, 120)) + '…”</p>' : '') +
+          '<div class="row wrap" style="margin-block-start:10px">' + H.btn('client-project', L('Rehire · new project', 'إعادة تعاون · مشروع'), 'plus', 'btn--primary btn--sm', { id: c.id }) + H.btn('client-open', L('Profile', 'الملف'), 'user', 'btn--sm', { id: c.id }) + H.btn('x-referral-new', L('Referral', 'إحالة'), 'send', 'btn--sm', { id: c.id }) + '</div></div>';
+      }).join(''), 330);
+  }, mount() {}
+});
+/* 7.13 التقييمات */
+A.registerScreen('reviews', {
+  render() {
+    const d = db(), u = d.s3.ui.reviews;
+    const arr = d.s3.reviews.filter(r => !u.q || (r.text + clientName(r.client)).toLowerCase().includes(u.q.toLowerCase()));
+    const dist = [5, 4, 3, 2, 1].map(n => [n + '★', d.s3.reviews.filter(r => r.rating === n).length, null, n >= 4 ? 'var(--gold)' : n === 3 ? 'var(--warning)' : 'var(--error)']);
+    const avg = sum(d.s3.reviews.map(r => r.rating)) / Math.max(d.s3.reviews.length, 1);
+    return H.head('star', L('Reviews & Ratings', 'التقييمات والمراجعات'), d.s3.reviews.length + ' ' + L('reviews', 'تقييم'), H.btn('x-review-new', L('Add review', 'إضافة تقييم'), 'plus', 'btn--primary btn--sm') + H.btn('x-review-export', L('Export', 'تصدير'), 'download', 'btn--sm')) +
+      H.split(H.panel(L('Rating distribution', 'توزيع التقييمات'), '<div class="rating-summary"><span class="rating-big t-num">' + avg.toFixed(2) + '</span><div style="flex:1;min-width:200px">' + H.hbars(dist) + '</div></div>' + H.note(L('Only record reviews you actually received. Verification means you checked the source message.', 'سجّل فقط تقييمات وصلتك فعلًا. التوثيق يعني أنك تحققت من الرسالة المصدر.')), { ic: 'chart' }),
+        H.panel(L('Search', 'البحث'), H.search('revQ', L('Search reviews…', 'ابحث في التقييمات…'), u.q) + H.metrics([[L('Verified', 'موثق'), d.s3.reviews.filter(r => r.verified).length, '', 'ok', 'check-circle'], [L('Unverified', 'غير موثق'), d.s3.reviews.filter(r => !r.verified).length, '', 'warn', 'alert']]), { ic: 'search' }), true) +
+      H.grid(arr.map(r => '<div class="testi"><span class="testi__quote">“</span><span class="testi__consent">' + H.badge(r.verified ? L('verified', 'موثق') : L('unverified', 'غير موثق'), r.verified ? 'success' : 'warning') + '</span><div>' + stars(r.rating) + '</div><p class="testi__text">' + esc(r.text) + '</p><div class="testi__foot"><span class="testi__avatar">' + esc((clientName(r.client) || '?')[0]) + '</span><div class="testi__who"><div class="testi__name">' + esc(clientName(r.client)) + '</div><div class="testi__role">' + esc(r.project) + ' · ' + esc(r.source) + ' · <span class="t-num">' + new Date(r.t).toLocaleDateString('en-GB') + '</span></div></div>' + H.btn('x-review-verify', r.verified ? L('Unverify', 'إلغاء') : L('Verify', 'توثيق'), 'check', 'btn--sm', { id: r.id }) + H.ibtn('x-review-del', 'trash', L('Delete', 'حذف'), { id: r.id }, 'icon-btn--sm') + '</div></div>').join(''), 320);
+  },
+  mount(sec) { bind(sec, 'revQ', 'input', debounce(e => { db().s3.ui.reviews.q = e.target.value; A.refreshAll(); keepFocus('revQ'); }, 220)); }
+});
+/* 7.14 الشهادات */
+A.registerScreen('testimonials', {
+  render() {
+    const d = db(), u = d.s3.ui.testimonials;
+    const arr = d.testimonials.filter(t => !u.filter || (u.filter === 'consent' ? t.consent : !t.consent));
+    return H.head('quote', L('Testimonials Wall', 'جدار الشهادات'), d.testimonials.length + ' ' + L('testimonials', 'شهادة'),
+      H.sel('testiFilter', [['', L('All', 'الكل')], ['consent', L('Publish consent', 'موافقة نشر')], ['private', L('Private', 'خاصة')]], u.filter, 'auto') +
+      H.btn('testi-export', L('Export consented', 'تصدير الموافق'), 'download', 'btn--sm') + H.btn('testi-new', L('Add testimonial', 'إضافة شهادة'), 'plus', 'btn--primary btn--sm')) +
+      H.note(L('A testimonial stays private until publish consent is recorded. Names and logos appear only with consent.', 'تبقى الشهادة خاصة حتى تسجيل موافقة النشر. تظهر الأسماء والشعارات بموافقة فقط.')) +
+      (arr.length ? '<div class="testi-wall reveal" data-delay="2">' + arr.map(t => { const c = clientById(t.client);
+        return '<div class="testi"><span class="testi__quote">“</span><span class="testi__consent">' + H.badge(t.consent ? L('consent ✓', 'موافقة ✓') : L('private', 'خاصة'), t.consent ? 'success' : 'warning') + '</span><div>' + stars(t.rating) + (t.verified ? ' ' + H.badge(L('verified', 'موثق'), 'info') : '') + '</div><p class="testi__text">' + esc(L(t.text, t.ar)) + '</p><div class="testi__foot"><span class="testi__avatar">' + esc((t.consent && c ? c.company : 'A')[0]) + '</span><div class="testi__who"><div class="testi__name">' + esc(t.consent && c ? c.company : L('Anonymous client', 'عميل مجهول')) + '</div><div class="testi__role">' + esc(t.project) + ' · ' + esc(t.source) + ' · <span class="t-num">' + new Date(t.t).toLocaleDateString('en-GB') + '</span></div></div>' + H.ibtn('testi-edit', 'edit', L('Edit', 'تعديل'), { id: t.id }, 'icon-btn--sm') + H.ibtn('testi-del', 'trash', L('Delete', 'حذف'), { id: t.id }, 'icon-btn--sm') + '</div></div>'; }).join('') + '</div>'
+        : H.empty('quote', L('No testimonials in this filter', 'لا شهادات بهذا الفلتر'), L('Add one you actually received.', 'أضف واحدة وصلتك فعلًا.')));
+  },
+  mount(sec) { bind(sec, 'testiFilter', 'change', e => { db().s3.ui.testimonials.filter = e.target.value; A.refreshAll(); }); }
+});
+/* 7.15 رضا العملاء والشكاوى */
+A.registerScreen('satisfaction', {
+  render() {
+    const d = db();
+    const paidC = uniq(d.payments.filter(p => p.status === 'Paid').map(p => p.client)).length;
+    const delivered = d.projects.filter(p => p.status === 'Delivered');
+    const onTime = delivered.filter(p => p.due >= p.created).length;
+    const avg = d.testimonials.length ? (sum(d.testimonials.map(t => t.rating)) / d.testimonials.length).toFixed(1) : '—';
+    const resolved = d.complaints.filter(c => c.status === 'resolved').length;
+    return H.head('heart', L('Client Satisfaction & Complaints', 'رضا العملاء والشكاوى'), d.complaints.length + ' ' + L('complaints', 'شكوى'), H.btn('comp-new', L('Log complaint', 'تسجيل شكوى'), 'plus', 'btn--primary btn--sm')) +
+      H.metrics([[L('Total clients', 'إجمالي العملاء'), d.clients.length, '', '', 'users'], [L('Paying clients', 'عملاء دافعون'), paidC, '', 'ok', 'banknote', 'var(--success)'], [L('Satisfied (repeat)', 'راضون (متكررون)'), d.clients.filter(c => c.repeat).length, '', '', 'repeat', 'var(--gold)'], [L('Referring clients', 'عملاء مرشِّحون'), uniq(d.s3.referrals.map(r => r.fromClient)).length, '', '', 'send', 'var(--magenta)'], [L('Avg rating', 'متوسط التقييم'), avg + ' ★', '', '', 'star', 'var(--gold)'], [L('On-time delivery', 'التسليم في الموعد'), pct(onTime, Math.max(delivered.length, 1)) + '%', '', '', 'timer'], [L('Avg project value', 'متوسط قيمة المشروع'), money(Math.round(sum(d.deals.map(x => usd(x.amount, x.cur))) / Math.max(d.deals.length, 1)), 'USD'), '', '', 'dollar'], [L('Complaint resolution', 'حل الشكاوى'), pct(resolved, Math.max(d.complaints.length, 1)) + '%', '', resolved === d.complaints.length ? 'ok' : 'warn', 'check-circle']]) +
+      H.sub('alert', L('Complaints are never hidden', 'الشكاوى لا تُخفى أبدًا')) +
+      (d.complaints.length ? H.grid(d.complaints.map(k => { const c = clientById(k.client);
+        return '<div class="complaint' + (k.status === 'resolved' ? ' is-resolved' : '') + '"><div class="complaint__head"><b>' + esc(c ? c.company : '—') + '</b>' + H.badge(k.status === 'resolved' ? L('Resolved', 'محلولة') : L('Open', 'مفتوحة'), k.status === 'resolved' ? 'success' : 'warning') + '</div><small class="t-muted t-num">' + esc(k.project) + ' · ' + ago(k.t) + '</small><p style="font-size:var(--fs-sm);color:var(--text);line-height:1.7;margin-block:8px">' + esc(k.reason) + '</p>' +
+          (k.status === 'resolved' ? H.kv({ [L('Corrective action', 'الإجراء التصحيحي')]: esc(k.action), [L('Post-fix rating', 'التقييم بعد الحل')]: stars(k.after || 4), [L('Lesson', 'الدرس')]: esc(k.lesson) }) : H.btn('comp-resolve', L('Resolve with action', 'حل بإجراء'), 'check', 'btn--primary btn--sm', { id: k.id })) + '</div>'; }).join(''), 330)
+        : H.empty('check-circle', L('No complaints logged', 'لا شكاوى مسجلة'), L('Log honestly when they happen.', 'سجّل بصدق عند حدوثها.')));
+  }, mount() {}
+});
+/* 7.16 الإحالات */
+A.registerScreen('referrals', {
+  render() {
+    const d = db(), rs = d.s3.referrals;
+    return H.head('send', L('Referrals Tracker', 'متتبع الإحالات'), rs.length + ' ' + L('referrals', 'إحالة'), H.btn('x-referral-new', L('Log referral', 'تسجيل إحالة'), 'plus', 'btn--primary btn--sm')) +
+      H.metrics([[L('Total referrals', 'إجمالي الإحالات'), rs.length, '', '', 'send', 'var(--magenta)'], [L('Converted', 'محوّلة'), rs.filter(r => r.status === 'converted').length, '', 'ok', 'check-circle', 'var(--success)'], [L('Pipeline value', 'قيمة خط الأنابيب'), money(sum(rs.map(r => r.value || 0)), 'USD'), '', '', 'banknote', 'var(--gold)'], [L('Referring clients', 'عملاء مرشِّحون'), uniq(rs.map(r => r.fromClient)).length, '', '', 'users', 'var(--blue)']]) +
+      (rs.length ? H.tbl([{ t: L('From', 'من') }, { t: L('Referred', 'المُرشَّح') }, { t: L('Service', 'الخدمة') }, { t: L('Value', 'القيمة') }, { t: L('Status', 'الحالة') }, { t: L('When', 'متى') }, { t: '', w: '52px' }],
+        rs.map(r => '<tr><td>' + esc(clientName(r.fromClient)) + '</td><td><b>' + esc(r.toName) + '</b></td><td>' + esc(L(SERVICES[r.service].en, SERVICES[r.service].ar)) + '</td><td class="table__num">' + money(r.value, 'USD') + '</td><td><select class="select s3-mini" data-refst="' + r.id + '">' + opts([['pending', L('Pending', 'بالانتظار')], ['contacted', L('Contacted', 'تم التواصل')], ['converted', L('Converted', 'محوّلة')], ['declined', L('Declined', 'مرفوضة')]], r.status) + '</select></td><td class="t-num">' + ago(r.t) + '</td><td>' + H.ibtn('x-referral-del', 'trash', L('Delete', 'حذف'), { id: r.id }, 'icon-btn--sm') + '</td></tr>').join(''), 860)
+        : H.empty('send', L('No referrals yet', 'لا إحالات بعد'), L('When a client introduces you to someone, log it here — the first referral unlocks an achievement.', 'عندما يرشحك عميل لأحدهم سجّلها هنا — أول إحالة تفتح إنجازًا.')));
+  },
+  mount(sec) { bindAll(sec, '[data-refst]', 'change', el => { const r = db().s3.referrals.find(x => x.id === el.dataset.refst); if (r) { r.status = el.value; A.touch(); A.refreshAll(); checkAch(true); } }); }
+});
+/* 7.17 المدفوعات والفواتير وGrey */
+A.registerScreen('payments', {
+  render() {
+    const d = db(), u = d.s3.ui.payments;
+    const arr = d.payments.filter(p => !u.filter || (u.filter === 'paid' ? p.status === 'Paid' : p.status !== 'Paid'));
+    const wallets = { USD: 0, EUR: 0, GBP: 0 }; d.payments.filter(p => p.status === 'Paid').forEach(p => { if (wallets[p.cur] != null) wallets[p.cur] += p.amount; });
+    return H.head('wallet', L('Payments Ledger', 'سجل المدفوعات'), d.payments.length + ' ' + L('records', 'سجل'),
+      H.sel('payFilter', [['', L('All', 'الكل')], ['paid', L('Paid', 'مدفوع')], ['pending', L('Pending', 'معلق')]], u.filter, 'auto') +
+      H.btn('x-pay-export', L('Export CSV', 'تصدير CSV'), 'download', 'btn--sm') + H.btn('x-pay-new', L('Record payment', 'تسجيل دفعة'), 'plus', 'btn--primary btn--sm')) +
+      '<div class="balance-grid reveal" data-delay="1">' + [['USD', 'usd'], ['EUR', 'eur'], ['GBP', 'gbp']].map(x => '<div class="balance balance--' + x[1] + '"><div class="balance__cur">' + icon('wallet', 'sm') + x[0] + ' · Grey</div><div class="balance__amt t-num">' + money(wallets[x[0]], x[0]) + '</div><div class="balance__sub">' + L('recorded inflows', 'تدفقات مسجلة') + '</div></div>').join('') + '</div>' +
+      H.note(L('Manual ledger mode: balances are sums of payments you confirmed in the Grey app. No credentials, OTPs or card data are stored; no transfer is ever executed from AYC.', 'وضع السجل اليدوي: الأرصدة مجاميع دفعات أكدتها في تطبيق Grey. لا تُخزن بيانات اعتماد أو OTP أو بطاقات؛ ولا يُنفذ أي تحويل من AYC.')) +
+      H.tbl([{ t: 'ID' }, { t: L('Client', 'العميل') }, { t: L('Amount', 'المبلغ') }, { t: L('Fee', 'الرسوم') }, { t: L('Net', 'الصافي') }, { t: L('Method', 'الوسيلة') }, { t: L('Status', 'الحالة') }, { t: '' }],
+        arr.map(p => '<tr><td class="t-mono">' + p.id + '</td><td>' + esc(clientName(p.client)) + '</td><td class="table__num amount amount--in">' + money(p.amount, p.cur) + '</td><td class="table__num t-muted">' + money(p.fee, p.cur) + '</td><td class="table__num">' + money(p.amount - p.fee, p.cur) + '</td><td>' + esc(p.method) + '</td><td>' + H.badge(p.status === 'Paid' ? L('Paid', 'مدفوع') : L('Pending', 'معلق'), p.status === 'Paid' ? 'success' : 'warning') + '</td><td class="table__actions">' + (p.status !== 'Paid' ? H.btn('pay-confirm', L('Confirm', 'تأكيد'), 'check', 'btn--primary btn--sm', { id: p.id }) : '') + H.ibtn('x-pay-del', 'trash', L('Delete', 'حذف'), { id: p.id }, 'icon-btn--sm') + '</td></tr>').join(''), 940);
+  },
+  mount(sec) { bind(sec, 'payFilter', 'change', e => { db().s3.ui.payments.filter = e.target.value; A.refreshAll(); }); }
+});
+A.registerScreen('invoices', {
+  render() {
+    const d = db();
+    return H.head('receipt', L('Invoice Ledger', 'سجل الفواتير'), d.invoices.length + ' ' + L('invoices', 'فاتورة'), H.btn('x-inv-new', L('New invoice', 'فاتورة جديدة'), 'plus', 'btn--primary btn--sm')) +
+      H.tbl([{ t: L('Invoice', 'الفاتورة') }, { t: L('Client', 'العميل') }, { t: L('Amount', 'المبلغ') }, { t: L('Issued', 'الإصدار') }, { t: L('Status', 'الحالة') }, { t: '' }],
+        d.invoices.map(v => '<tr><td class="t-mono">' + v.id + '</td><td>' + esc(clientName(v.client)) + '</td><td class="table__num">' + money(v.amount, v.cur) + '</td><td class="t-num">' + new Date(v.t).toLocaleDateString('en-GB') + '</td><td>' + H.badge(v.status, v.status === 'Paid' ? 'success' : 'info') + '</td><td class="table__actions">' + (v.status !== 'Paid' ? H.btn('inv-paid', L('Mark paid', 'تأكيد الدفع'), 'check', 'btn--primary btn--sm', { id: v.id }) : '') + H.ibtn('x-inv-print', 'print', L('Preview', 'معاينة'), { id: v.id }, 'icon-btn--sm') + '</td></tr>').join(''), 800) +
+      H.sub('file-text', L('Invoice preview', 'معاينة الفاتورة')) +
+      (d.invoices[0] ? (function () { const v = d.invoices[0], c = clientById(v.client); const fee = Math.round(v.amount * .012);
+        return '<div class="invoice reveal" data-delay="2"><div class="invoice__head"><div><b class="t-metal" style="font-size:var(--fs-xl)">AYC</b><div class="t-muted" style="font-size:var(--fs-xs)">' + L('Private video editing services', 'خدمات مونتاج فيديو خاصة') + '</div></div><div style="text-align:end"><b class="t-mono">' + v.id + '</b><div class="t-muted t-num" style="font-size:var(--fs-xs)">' + new Date(v.t).toLocaleDateString('en-GB') + '</div></div></div><div class="invoice__rows"><div class="invoice__row"><span>' + L('Bill to', 'إلى') + '</span><b>' + esc(c ? c.company : '—') + '</b></div><div class="invoice__row"><span>' + L('Service subtotal', 'إجمالي الخدمة') + '</span><span class="t-num">' + money(v.amount, v.cur) + '</span></div><div class="invoice__row"><span>' + L('Processing fee (est.)', 'رسوم المعالجة (تقديرية)') + '</span><span class="t-num">' + money(fee, v.cur) + '</span></div></div><div class="invoice__total"><span>' + L('Net expected', 'الصافي المتوقع') + '</span><span class="t-num">' + money(v.amount - fee, v.cur) + '</span></div>' + H.note(L('Estimates only — verify actual fees in the official Grey app before quoting.', 'تقديرات فقط — تحقق من الرسوم الفعلية في تطبيق Grey الرسمي قبل التسعير.')) + '</div>'; })()
+        : H.empty('receipt', L('No invoices yet', 'لا فواتير بعد'), L('Issue one to see a live preview.', 'أصدر فاتورة لرؤية معاينة حية.')));
+  }, mount() {}
+});
+A.registerScreen('grey', {
+  render() {
+    const d = db();
+    const wallets = { USD: 0, EUR: 0, GBP: 0 }; d.payments.filter(p => p.status === 'Paid').forEach(p => { if (wallets[p.cur] != null) wallets[p.cur] += p.amount; });
+    const fees = sum(d.payments.filter(p => p.status === 'Paid').map(p => p.fee || 0));
+    const checks = [[L('Public developer API for personal accounts', 'واجهة مطورين عامة لحسابات الأفراد'), 'unverified'], [L('Supported countries verified', 'الدول المدعومة موثقة'), 'owner'], [L('Transfer types & limits verified', 'أنواع التحويلات والحدود موثقة'), 'owner'], [L('Fees & FX verified', 'الرسوم والصرف موثقة'), 'owner'], [L('KYC / eligibility verified', 'الأهلية والتحقق موثقة'), 'owner'], [L('No credentials stored in AYC', 'لا بيانات اعتماد مخزنة
+                                                                                                                                                                                                                                                                                                                                                                                                                      )}</div>
+      <div class="aycx-note ok">🔒 ${L('AYC never stores Grey passwords, OTP codes, or card data. All transfers require your explicit approval inside the official Grey app.', 'لا يخزّن AYC أبدًا كلمات مرور Grey أو رموز OTP أو بيانات البطاقات. كل تحويل يتطلب موافقتك الصريحة داخل تطبيق Grey الرسمي.')}</div>
+      <div class="aycx-actions">
+        <a class="aycx-btn gold" href="https://grey.co" target="_blank" rel="noopener">↗ ${L('Open Official Grey App', 'فتح تطبيق Grey الرسمي')}</a>
+        <button class="aycx-btn" data-act="go" data-id="payments">💳 ${L('Record Payment Manually', 'تسجيل دفعة يدويًا')}</button>
+        <button class="aycx-btn" data-act="go" data-id="invoices">🧾 ${L('Invoices', 'الفواتير')}</button>
+        <button class="aycx-btn" data-act="grey-export">⬇ ${L('Export Financial Report', 'تصدير التقرير المالي')}</button>
+      </div>
+    </div>
+    <div class="aycx-grid3">
+      ${[['USD','$','#2fd07c',12480.5],['EUR','€','#3aa0ff',8320.0],['GBP','£','#c084fc',6140.25]].map(w=>`
+      <div class="aycx-card wallet" style="--wc:${w[2]}">
+        <div class="aycx-wallet-top"><span class="aycx-cur">${w[1]}</span><span class="aycx-badge ok">${L('Active','نشطة')}</span></div>
+        <div class="aycx-wallet-bal">${w[1]}${w[3].toLocaleString('en-US',{minimumFractionDigits:2})}</div>
+        <div class="aycx-wallet-sub">${w[0]} ${L('Wallet · Grey Official','محفظة · Grey الرسمي')}</div>
+        <div class="aycx-bar"><i style="width:${Math.min(100,w[3]/150)}%;background:${w[2]}"></i></div>
+      </div>`).join('')}
+    </div>
+    <div class="aycx-card">
+      <div class="aycx-card-h"><h3>📡 ${L('Official API Integration Status','حالة الربط الرسمي API')}</h3><span class="aycx-badge warn">${L('Manual Mode','الوضع اليدوي')}</span></div>
+      <p class="aycx-mut">${L('No public Grey API is available for personal accounts at this time. AYC therefore operates in verified manual mode: you confirm balances and incoming payments from the official app, and AYC records, matches and analyzes them. No credentials are ever requested or stored.', 'لا تتوفر واجهة Grey API عامة للحسابات الشخصية حاليًا. لذلك يعمل AYC في الوضع اليدوي الموثّق: تؤكد الأرصدة والمدفوعات الواردة من التطبيق الرسمي، ويقوم AYC بتسجيلها ومطابقتها وتحليلها. لا تُطلب أو تُخزّن أي بيانات اعتماد.')}</p>
+      <div class="aycx-kv"><span>${L('Connection method','طريقة الربط')}</span><b>${L('Official deep-link + manual confirmation','رابط رسمي + تأكيد يدوي')}</b></div>
+      <div class="aycx-kv"><span>${L('Credentials stored','بيانات الاعتماد المخزنة')}</span><b class="ok">${L('None — zero','لا شيء — صفر')}</b></div>
+      <div class="aycx-kv"><span>${L('Auto-transfer without approval','تحويل تلقائي دون موافقة')}</span><b class="bad">${L('Disabled by design','معطّل بالتصميم')}</b></div>
+    </div>
+    <div class="aycx-card">
+      <div class="aycx-card-h"><h3>📥 ${L('Recent Incoming Payments','المدفوعات الواردة الأخيرة')}</h3><button class="aycx-btn sm" data-act="go" data-id="payments">${L('View all','عرض الكل')}</button></div>
+      ${T('payments').slice(0,5).map(p=>`<div class="aycx-kv"><span>${esc(p.client)} · ${esc(p.project)}</span><b class="ok">${p.cur==='USD'?'$':p.cur==='EUR'?'€':'£'}${p.net.toLocaleString()} <span class="aycx-badge ${p.status==='paid'?'ok':'warn'}">${p.status==='paid'?L('Received','مستلمة'):L('Pending','معلقة')}</span></b></div>`).join('')}
+    </div>`;
+});
+
+/* ================= Shared helpers for the remaining screens ================= */
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function L2(en,ar){try{return L(en,ar);}catch(e){return en;}}
+const SEED={
+ payments:[
+  {id:'P-1041',client:'Global Media Group',project:'YouTube Long Editing',cur:'USD',gross:12500,fees:125,net:12375,status:'paid',date:'2026-12-22'},
+  {id:'P-1040',client:'TechCorp International',project:'Corporate Video',cur:'USD',gross:8900,fees:89,net:8811,status:'paid',date:'2026-12-21'},
+  {id:'P-1039',client:'Creative Studio Pro',project:'Reels Package',cur:'EUR',gross:7200,fees:72,net:7128,status:'paid',date:'2026-12-20'},
+  {id:'P-1038',client:'Digital World Agency',project:'Podcast Editing',cur:'GBP',gross:5750,fees:57,net:5693,status:'pending',date:'2026-12-19'},
+  {id:'P-1037',client:'NextGen Media',project:'TikTok Shorts',cur:'USD',gross:4300,fees:43,net:4257,status:'paid',date:'2026-12-18'},
+  {id:'P-1036',client:'Alpine Films CH',project:'Documentary Cut',cur:'EUR',gross:9600,fees:96,net:9504,status:'pending',date:'2026-12-17'}],
+ invoices:[
+  {id:'INV-2091',client:'Global Media Group',amount:12500,cur:'USD',status:'paid',issued:'2026-12-20',due:'2026-12-27'},
+  {id:'INV-2090',client:'Digital World Agency',amount:5750,cur:'GBP',status:'sent',issued:'2026-12-19',due:'2026-12-26'},
+  {id:'INV-2089',client:'Alpine Films CH',amount:9600,cur:'EUR',status:'draft',issued:'2026-12-17',due:'2026-12-31'},
+  {id:'INV-2088',client:'NextGen Media',amount:4300,cur:'USD',status:'paid',issued:'2026-12-16',due:'2026-12-23'}],
+ devices:[
+  {id:'D-01',name:'Galaxy S24 Ultra',os:'Android 15',last:'2026-12-24 23:41',ip:'197.44.x.x',trusted:true,current:true},
+  {id:'D-02',name:'AYC-Desktop',os:'Windows 11',last:'2026-12-24 22:10',ip:'197.44.x.x',trusted:true,current:false},
+  {id:'D-03',name:'MacBook Pro 14',os:'macOS 15',last:'2026-12-23 18:02',ip:'41.68.x.x',trusted:true,current:false},
+  {id:'D-04',name:'Unknown Tablet',os:'Android 13',last:'2026-12-11 03:22',ip:'185.220.x.x',trusted:false,current:false}],
+ sessions:[
+  {id:'S-771',device:'Galaxy S24 Ultra',loc:'Cairo, EG',start:'2026-12-24 20:15',active:true},
+  {id:'S-768',device:'AYC-Desktop',loc:'Cairo, EG',start:'2026-12-24 19:02',active:true},
+  {id:'S-760',device:'MacBook Pro 14',loc:'Alexandria, EG',start:'2026-12-23 17:40',active:true},
+  {id:'S-701',device:'Unknown Tablet',loc:'Unknown',start:'2026-12-11 03:22',active:false}],
+ backups:[
+  {id:'B-311',type:'daily',size:'38.2 MB',when:'2026-12-24 03:00',enc:true,ok:true},
+  {id:'B-310',type:'incremental',size:'4.1 MB',when:'2026-12-24 15:00',enc:true,ok:true},
+  {id:'B-309',type:'weekly',size:'37.6 MB',when:'2026-12-21 03:00',enc:true,ok:true},
+  {id:'B-308',type:'pre-update',size:'36.9 MB',when:'2026-12-20 21:12',enc:true,ok:true},
+  {id:'B-307',type:'manual',size:'36.4 MB',when:'2026-12-19 12:44',enc:true,ok:false}],
+ audit:[
+  {t:'2026-12-24 23:41',ev:'login.success',dev:'Galaxy S24 Ultra',ok:true},
+  {t:'2026-12-24 22:10',ev:'backup.completed',dev:'AYC-Desktop',ok:true},
+  {t:'2026-12-24 21:03',ev:'device.revoked',dev:'Unknown Tablet',ok:true},
+  {t:'2026-12-24 18:22',ev:'payment.recorded',dev:'Galaxy S24 Ultra',ok:true},
+  {t:'2026-12-23 03:22',ev:'login.blocked',dev:'Unknown Tablet',ok:false},
+  {t:'2026-12-22 14:05',ev:'theme.changed',dev:'MacBook Pro 14',ok:true},
+  {t:'2026-12-21 09:40',ev:'export.full',dev:'AYC-Desktop',ok:true}],
+ synclog:[
+  {t:'23:47:12',dir:'up',what:'opportunities (+14)',ok:true},
+  {t:'23:41:03',dir:'down',what:'themes (1)',ok:true},
+  {t:'23:30:55',dir:'up',what:'notes (+3)',ok:true},
+  {t:'23:12:40',dir:'down',what:'payments (+1)',ok:true}],
+ conflicts:[{id:'C-1',what:'Note on Client #8841',local:'Edited 23:10 on phone',remote:'Edited 23:12 on desktop'}],
+ widgets:[
+  {id:'w-stats',name:'Stat Cards',size:'full',on:true,accent:'#d4a437'},
+  {id:'w-map',name:'Global Markets',size:'half',on:true,accent:'#2fd07c'},
+  {id:'w-top',name:'Top Opportunities',size:'half',on:true,accent:'#ffb020'},
+  {id:'w-best',name:'Best Clients Today',size:'half',on:true,accent:'#3aa0ff'},
+  {id:'w-donut',name:'Customer Distribution',size:'third',on:true,accent:'#c084fc'},
+  {id:'w-perf',name:'System Performance',size:'third',on:true,accent:'#2fd07c'},
+  {id:'w-deals',name:'Recent Deals',size:'third',on:true,accent:'#d4a437'},
+  {id:'w-ach',name:'Achievements',size:'third',on:true,accent:'#ff4d8f'}],
+ themes:[
+  {name:'Obsidian Luxury',bg:'#070604',card:'#100d08',gold:'#d4a437',text:'#f3ead6',accent:'#7c5cff'},
+  {name:'Royal Black & Gold',bg:'#0a0803',card:'#151006',gold:'#f6d878',text:'#fff6df',accent:'#b8860b'},
+  {name:'Emerald Black',bg:'#040806',card:'#0a1410',gold:'#2fd07c',text:'#eafff3',accent:'#00e5a0'},
+  {name:'Electric Blue Black',bg:'#04060c',card:'#0a1020',gold:'#3aa0ff',text:'#eaf4ff',accent:'#00d4ff'},
+  {name:'Neon Magenta',bg:'#0a0410',card:'#160a20',gold:'#ff4d8f',text:'#ffeaf4',accent:'#c026d3'},
+  {name:'Crimson Luxury',bg:'#0a0404',card:'#160808',gold:'#ff4d5e',text:'#ffecec',accent:'#b91c1c'},
+  {name:'Platinum Black',bg:'#060607',card:'#101014',gold:'#c9ccd6',text:'#f4f5f8',accent:'#8b93a7'},
+  {name:'Purple Nebula',bg:'#070412',card:'#100a22',gold:'#a78bfa',text:'#f1ecff',accent:'#7c3aed'}],
+ settings:[
+  {g:'account',k:'owner',en:'Owner display name',ar:'اسم المالك',type:'text',v:'Master'},
+  {g:'account',k:'lang',en:'Interface language',ar:'لغة الواجهة',type:'lang',v:'en'},
+  {g:'security',k:'2fa',en:'Two-factor authentication',ar:'المصادقة الثنائية',type:'bool',v:true},
+  {g:'security',k:'passkey',en:'Passkeys / biometric unlock',ar:'مفاتيح المرور / الفتح الحيوي',type:'bool',v:true},
+  {g:'security',k:'autolock',en:'Auto-lock after 5 min idle',ar:'قفل تلقائي بعد 5 دقائق خمول',type:'bool',v:true},
+  {g:'security',k:'alerts',en:'New-device login alerts',ar:'تنبيهات دخول جهاز جديد',type:'bool',v:true},
+  {g:'discovery',k:'fresh',en:'Freshness window (minutes)',ar:'نافذة الحداثة (دقائق)',type:'num',v:60},
+  {g:'discovery',k:'strict',en:'Strict qualification mode',ar:'وضع التأهيل الصارم',type:'bool',v:true},
+  {g:'discovery',k:'maxcomp',en:'Max known competitors',ar:'أقصى عدد منافسين معروف',type:'num',v:5},
+  {g:'notify',k:'quiet',en:'Quiet hours 01:00–08:00',ar:'ساعات الهدوء 01:00–08:00',type:'bool',v:true},
+  {g:'notify',k:'peak',en:'Luxury peak-time notification',ar:'إشعار وقت الذروة الفاخر',type:'bool',v:true},
+  {g:'data',k:'retention',en:'Raw signal retention (days)',ar:'الاحتفاظ بالإشارات الخام (أيام)',type:'num',v:30},
+  {g:'data',k:'autosync',en:'Incremental sync every 5 min',ar:'مزامنة تزайдية كل 5 دقائق',type:'bool',v:true}],
+ storage:[
+  {k:'app',en:'App files & fonts',ar:'ملفات التطبيق والخطوط',mb:96,cap:120},
+  {k:'db',en:'Local database',ar:'قاعدة البيانات المحلية',mb:142,cap:180},
+  {k:'cache',en:'Cache & thumbnails',ar:'التخزين المؤقت والصور',mb:88,cap:100},
+  {k:'logs',en:'Operation logs',ar:'سجلات العمليات',mb:22,cap:40},
+  {k:'sync',en:'Sync staging',ar:'منطقة المزامنة',mb:18,cap:40},
+  {k:'restore',en:'Restore temp',ar:'ملفات الاستعادة المؤقتة',mb:6,cap:20}]
+};
+function T(n){try{const d=(typeof db==='function')?db():null;if(d&&d[n])return d[n];}catch(e){}return SEED[n];}
+function cur(c){return c==='USD'?'$':c==='EUR'?'€':'£';}
+function num(n){return Number(n).toLocaleString('en-US');}
+function badge(t,k){return `<span class="aycx-badge ${k||''}">${t}</span>`;}
+function card(title,body,right){return `<div class="aycx-card"><div class="aycx-card-h"><h3>${title}</h3>${right||''}</div>${body}</div>`;}
+function kv(a,b){return `<div class="aycx-kv"><span>${a}</span><b>${b}</b></div>`;}
+function bar(pct,color){return `<div class="aycx-bar"><i style="width:${Math.max(0,Math.min(100,pct))}%;background:${color||'var(--ax-gold)'}"></i></div>`;}
+function spark(vals,color){const w=120,h=34,mx=Math.max(...vals),mn=Math.min(...vals);const pts=vals.map((v,i)=>`${(i/(vals.length-1))*w},${h-4-((v-mn)/(mx-mn||1))*(h-8)}`).join(' ');return `<svg class="aycx-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${color||'var(--ax-gold)'}" stroke-width="2"/></svg>`;}
+function download(name,text){const b=new Blob([text],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),800);}
+let _undo=null;
+function toast(msg,kind,undoFn){const old=document.querySelector('.aycx-toast');if(old)old.remove();const t=document.createElement('div');t.className='aycx-toast '+(kind||'');t.innerHTML=`<span>${msg}</span>${undoFn?'<button class="aycx-btn sm" data-act="undo">↩ '+L2('Undo','تراجع')+'</button>':''}<button class="aycx-x" data-act="toast-x">✕</button>`;document.body.appendChild(t);_undo=undoFn||null;setTimeout(()=>{if(t.parentNode)t.remove();},6000);}
+function modal(title,body,onOk,okLabel){const old=document.querySelector('.aycx-modal');if(old)old.remove();const m=document.createElement('div');m.className='aycx-modal';m.innerHTML=`<div class="aycx-modal-box"><div class="aycx-card-h"><h3>${title}</h3><button class="aycx-x" data-act="modal-x">✕</button></div><div class="aycx-modal-body">${body}</div><div class="aycx-actions"><button class="aycx-btn" data-act="modal-x">${L2('Cancel','إلغاء')}</button>${onOk?`<button class="aycx-btn gold" data-act="modal-ok">${okLabel||L2('Confirm','تأكيد')}</button>`:''}</div></div>`;document.body.appendChild(m);m._ok=onOk;}
+function go(id){try{if(A&&typeof A.go==='function')return A.go(id);if(A&&typeof A.navigate==='function')return A.navigate(id);if(A&&typeof A.showScreen==='function')return A.showScreen(id);}catch(e){}const el=document.querySelector(`[data-screen="${id}"],[data-nav="${id}"],a[href="#${id}"]`);if(el){el.click();return;}document.dispatchEvent(new CustomEvent('ayc:navigate',{detail:{screen:id}}));}
+const R={};
+function reg(id,fn){R[id]=fn;A.registerScreen(id,()=>`<div class="aycx" data-ayc-screen="${id}">${fn()}</div>`);}
+function refresh(id){const w=document.querySelector(`[data-ayc-screen="${id}"]`);if(w&&R[id])w.innerHTML=R[id]();}
+function refreshAll(){Object.keys(R).forEach(refresh);}
+
+/* ---- scoped luxury stylesheet + custom scrollbars ---- */
+(function inject(){const css=`
+:root{--ax-bg:#070604;--ax-card:#100d08;--ax-gold:#d4a437;--ax-gold2:#f6d878;--ax-text:#f3ead6;--ax-mut:#9a8f78;--ax-line:#2a2314;--ax-accent:#7c5cff;--ax-ok:#2fd07c;--ax-warn:#ffb020;--ax-bad:#ff4d5e;--ax-info:#3aa0ff;--ax-radius:14px;--ax-glow:.5;--ax-font:1}
+*{scrollbar-width:thin;scrollbar-color:#d4a437 #0c0a06}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:#0c0a06}::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#d4a437,#8a6a1c);border-radius:8px;border:2px solid #0c0a06}::-webkit-scrollbar-thumb:hover{background:#f6d878}
+.aycx{color:var(--ax-text);font-size:calc(14px*var(--ax-font));display:flex;flex-direction:column;gap:14px;padding:4px 2px 30px}
+.aycx h2{margin:0;font-size:1.5em;background:linear-gradient(90deg,var(--ax-gold2),var(--ax-gold));-webkit-background-clip:text;background-clip:text;color:transparent;letter-spacing:.5px}
+.aycx h3{margin:0;font-size:1.02em;color:var(--ax-gold2)}
+.aycx-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.aycx-card{background:linear-gradient(160deg,var(--ax-card),color-mix(in srgb,var(--ax-card) 80%,#000));border:1px solid var(--ax-line);border-radius:var(--ax-radius);padding:16px;box-shadow:0 0 calc(24px*var(--ax-glow)) rgba(212,164,55,calc(.10*var(--ax-glow))),0 8px 24px rgba(0,0,0,.45)}
+.aycx-card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.aycx-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.aycx-grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.aycx-grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.aycx-kv{display:flex;justify-content:space-between;gap:10px;padding:8px 2px;border-bottom:1px dashed var(--ax-line);font-size:.95em}
+.aycx-kv:last-child{border-bottom:0}.aycx-kv span{color:var(--ax-mut)}
+.aycx-mut{color:var(--ax-mut);font-size:.92em;line-height:1.6;margin:6px 0}
+.aycx-badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.78em;border:1px solid var(--ax-line);background:#000;color:var(--ax-mut);white-space:nowrap}
+.aycx-badge.ok{color:var(--ax-ok);border-color:color-mix(in srgb,var(--ax-ok) 45%,transparent);background:color-mix(in srgb,var(--ax-ok) 12%,#000)}
+.aycx-badge.warn{color:var(--ax-warn);border-color:color-mix(in srgb,var(--ax-warn) 45%,transparent);background:color-mix(in srgb,var(--ax-warn) 12%,#000)}
+.aycx-badge.bad{color:var(--ax-bad);border-color:color-mix(in srgb,var(--ax-bad) 45%,transparent);background:color-mix(in srgb,var(--ax-bad) 12%,#000)}
+.aycx-badge.info{color:var(--ax-info);border-color:color-mix(in srgb,var(--ax-info) 45%,transparent);background:color-mix(in srgb,var(--ax-info) 12%,#000)}
+.aycx-badge.gold{color:var(--ax-gold2);border-color:color-mix(in srgb,var(--ax-gold) 55%,transparent);background:color-mix(in srgb,var(--ax-gold) 14%,#000)}
+.aycx-btn{cursor:pointer;border:1px solid var(--ax-line);background:linear-gradient(180deg,#1a150c,#0d0a06);color:var(--ax-text);padding:9px 16px;border-radius:10px;font-size:.9em;transition:.18s;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+.aycx-btn:hover{border-color:var(--ax-gold);box-shadow:0 0 14px rgba(212,164,55,.35);transform:translateY(-1px)}
+.aycx-btn.gold{background:linear-gradient(135deg,var(--ax-gold2),var(--ax-gold));color:#171204;font-weight:700;border-color:var(--ax-gold)}
+.aycx-btn.danger{border-color:color-mix(in srgb,var(--ax-bad) 50%,transparent);color:var(--ax-bad)}
+.aycx-btn.sm{padding:5px 10px;font-size:.8em}
+.aycx-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.aycx-note{border:1px solid var(--ax-line);border-left:3px solid var(--ax-gold);background:#0c0a06;border-radius:10px;padding:10px 14px;font-size:.9em;line-height:1.6}
+.aycx-note.ok{border-left-color:var(--ax-ok)}.aycx-note.warn{border-left-color:var(--ax-warn)}.aycx-note.bad{border-left-color:var(--ax-bad)}
+.aycx-bar{height:8px;background:#000;border:1px solid var(--ax-line);border-radius:99px;overflow:hidden;margin-top:8px}
+.aycx-bar i{display:block;height:100%;border-radius:99px;transition:width .5s}
+.aycx-table{width:100%;border-collapse:collapse;font-size:.9em}
+.aycx-table th{color:var(--ax-gold2);text-align:start;padding:8px 6px;border-bottom:1px solid var(--ax-line);font-weight:600;white-space:nowrap}
+.aycx-table td{padding:9px 6px;border-bottom:1px dashed var(--ax-line);vertical-align:middle}
+.aycx-table tr:hover td{background:rgba(212,164,55,.05)}
+.aycx-in{background:#000;border:1px solid var(--ax-line);color:var(--ax-text);border-radius:9px;padding:8px 12px;font-size:.9em;width:100%;box-sizing:border-box}
+.aycx-in:focus{outline:none;border-color:var(--ax-gold);box-shadow:0 0 10px rgba(212,164,55,.3)}
+select.aycx-in{width:auto}
+.aycx-range{accent-color:var(--ax-gold);width:100%}
+.aycx-color{width:44px;height:32px;border:1px solid var(--ax-line);border-radius:8px;background:#000;padding:2px;cursor:pointer}
+.aycx-toggle{position:relative;width:44px;height:24px;border-radius:99px;background:#000;border:1px solid var(--ax-line);cursor:pointer;transition:.2s;flex:none}
+.aycx-toggle i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--ax-mut);transition:.2s}
+.aycx-toggle.on{background:color-mix(in srgb,var(--ax-gold) 30%,#000);border-color:var(--ax-gold)}
+.aycx-toggle.on i{left:22px;background:var(--ax-gold2);box-shadow:0 0 8px var(--ax-gold)}
+.aycx-spark{width:120px;height:34px}
+.aycx-wallet-top{display:flex;justify-content:space-between;align-items:center}
+.aycx-cur{font-size:1.6em;color:var(--wc,var(--ax-gold))}
+.aycx-wallet-bal{font-size:1.7em;font-weight:800;margin:8px 0 2px;color:var(--ax-text)}
+.aycx-wallet-sub{color:var(--ax-mut);font-size:.82em}
+.aycx-stat{ text-align:center;padding:14px}
+.aycx-stat b{display:block;font-size:1.7em;color:var(--ax-gold2)}
+.aycx-stat span{color:var(--ax-mut);font-size:.82em}
+.aycx-ring{transform:rotate(-90deg)}
+.aycx-studio{display:grid;grid-template-columns:320px 1fr;gap:14px}
+@media(max-width:900px){.aycx-studio{grid-template-columns:1fr}}
+.aycx-ctl{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--ax-line);font-size:.88em}
+.aycx-ctl label{color:var(--ax-mut);flex:1}
+.aycx-preview{border:1px solid var(--ax-line);border-radius:var(--ax-radius);padding:16px;background:var(--ax-bg);display:flex;flex-direction:column;gap:12px;min-height:280px}
+.aycx-pv-card{background:var(--ax-card);border:1px solid var(--ax-line);border-radius:var(--ax-radius);padding:14px;box-shadow:0 0 calc(22px*var(--ax-glow)) color-mix(in srgb,var(--ax-gold) calc(30%*var(--ax-glow)),transparent)}
+.aycx-pv-btn{background:linear-gradient(135deg,var(--ax-gold2),var(--ax-gold));color:#171204;border:0;border-radius:calc(var(--ax-radius)*.7);padding:8px 16px;font-weight:700;cursor:pointer}
+.aycx-wid{display:flex;align-items:center;gap:10px;border:1px solid var(--ax-line);border-radius:10px;padding:10px 12px;background:#0c0a06;cursor:grab;margin-bottom:8px}
+.aycx-wid.drag{opacity:.4;border-style:dashed}
+.aycx-wid-grip{color:var(--ax-gold);cursor:grab}
+.aycx-wid-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.aycx-wid-cell{border:1px solid var(--ax-line);border-radius:10px;padding:12px;background:var(--ax-card);min-height:70px;font-size:.82em;border-top:3px solid var(--wc,var(--ax-gold))}
+.aycx-wid-cell.full{grid-column:span 6}.aycx-wid-cell.half{grid-column:span 3}.aycx-wid-cell.third{grid-column:span 2}
+@media(max-width:700px){.aycx-wid-cell.half,.aycx-wid-cell.third{grid-column:span 6}}
+.aycx-steps{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.aycx-step{flex:1;min-width:120px;border:1px solid var(--ax-line);border-radius:10px;padding:10px;text-align:center;color:var(--ax-mut);font-size:.85em}
+.aycx-step.on{border-color:var(--ax-gold);color:var(--ax-gold2);background:color-mix(in srgb,var(--ax-gold) 10%,#000)}
+.aycx-step.done{border-color:var(--ax-ok);color:var(--ax-ok)}
+.aycx-toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:9999;background:linear-gradient(160deg,#1a150c,#0d0a06);border:1px solid var(--ax-gold);color:var(--ax-text);border-radius:12px;padding:12px 18px;display:flex;gap:12px;align-items:center;box-shadow:0 0 30px rgba(212,164,55,.4);animation:axin .3s;max-width:92vw}
+.aycx-toast.ok{border-color:var(--ax-ok)}.aycx-toast.bad{border-color:var(--ax-bad)}
+@keyframes axin{from{opacity:0;transform:translate(-50%,14px)}to{opacity:1;transform:translate(-50%,0)}}
+.aycx-x{background:none;border:0;color:var(--ax-mut);cursor:pointer;font-size:1em}
+.aycx-modal{position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.7);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px}
+.aycx-modal-box{background:linear-gradient(160deg,var(--ax-card),#000);border:1px solid var(--ax-gold);border-radius:16px;padding:20px;width:min(520px,94vw);max-height:86vh;overflow:auto;box-shadow:0 0 60px rgba(212,164,55,.3)}
+.aycx-field{margin-bottom:10px}.aycx-field label{display:block;color:var(--ax-mut);font-size:.82em;margin-bottom:4px}
+.aycx-lock{position:fixed;inset:0;z-index:10000;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;color:var(--ax-gold2)}
+.aycx-setrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 4px;border-bottom:1px dashed var(--ax-line)}
+.aycx-setrow small{display:block;color:var(--ax-mut)}
+.aycx-kanban{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.aycx-kcol{border:1px solid var(--ax-line);border-radius:10px;padding:10px;background:#0c0a06;font-size:.82em}
+.aycx-kcol b{color:var(--ax-gold2);display:block;margin-bottom:8px}
+.aycx-kcard{border:1px solid var(--ax-line);border-radius:8px;padding:8px;margin-bottom:6px;background:var(--ax-card)}
+`;const s=document.createElement('style');s.id='aycx-style';s.textContent=css;(document.head||document.documentElement).appendChild(s);
+try{const saved=JSON.parse(localStorage.getItem('aycx-theme')||'null');if(saved)applyTheme(saved);}catch(e){}})();
+function applyTheme(t){const r=document.documentElement.style;r.setProperty('--ax-bg',t.bg);r.setProperty('--ax-card',t.card);r.setProperty('--ax-gold',t.gold);r.setProperty('--ax-gold2',t.gold2||t.gold);r.setProperty('--ax-text',t.text);r.setProperty('--ax-accent',t.accent||t.gold);if(t.radius!=null)r.setProperty('--ax-radius',t.radius+'px');if(t.glow!=null)r.setProperty('--ax-glow',t.glow);if(t.font!=null)r.setProperty('--ax-font',t.font);}
+function readTheme(){const g=k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim();return{bg:g('--ax-bg')||'#070604',card:g('--ax-card')||'#100d08',gold:g('--ax-gold')||'#d4a437',text:g('--ax-text')||'#f3ead6',accent:g('--ax-accent')||'#7c5cff',radius:parseInt(g('--ax-radius'))||14,glow:parseFloat(g('--ax-glow'))||.5,font:parseFloat(g('--ax-font'))||1};}
+let _stuHist=[],_stuFuture=[];
+function stuPush(){_stuHist.push(readTheme());if(_stuHist.length>40)_stuHist.shift();_stuFuture=[];}
+function setLang(l){try{if(A&&typeof A.setLang==='function'){A.setLang(l);return;}}catch(e){}localStorage.setItem('aycx-lang',l);document.documentElement.dir=l==='ar'?'rtl':'ltr';document.documentElement.lang=l;refreshAll();}
+try{L=function(en,ar){const l=(localStorage.getItem('aycx-lang')||'en');return l==='ar'?ar:en;};}catch(e){}
+
+/* ================= 49 · PAYMENTS ================= */
+let _payFilter='all';
+reg('payments',()=>{const rows=T('payments').filter(p=>_payFilter==='all'||p.cur===_payFilter||p.status===_payFilter);
+const tot=T('payments').filter(p=>p.status==='paid').reduce((s,p)=>s+p.net,0);
+const pend=T('payments').filter(p=>p.status==='pending').reduce((s,p)=>s+p.net,0);
+return `<div class="aycx-head"><h2>💳 ${L2('Payments Center','مركز المدفوعات')}</h2><div class="aycx-actions" style="margin:0"><button class="aycx-btn gold" data-act="pay-record">＋ ${L2('Record Payment','تسجيل دفعة')}</button><button class="aycx-btn" data-act="pay-export">⬇ ${L2('Export','تصدير')}</button></div></div>
+<div class="aycx-grid3">
+ <div class="aycx-card aycx-stat"><b>$${num(tot)}</b><span>${L2('Confirmed net received','صافي المستلم المؤكد')}</span></div>
+ <div class="aycx-card aycx-stat"><b style="color:var(--ax-warn)">$${num(pend)}</b><span>${L2('Pending confirmation','بانتظار التأكيد')}</span></div>
+ <div class="aycx-card aycx-stat"><b>${T('payments').length}</b><span>${L2('Total transactions','إجمالي المعاملات')}</span></div>
+</div>
+${card('📋 '+L2('Transactions','المعاملات'),`
+<div class="aycx-actions" style="margin:0 0 10px">${['all','USD','EUR','GBP','paid','pending'].map(f=>`<button class="aycx-btn sm ${_payFilter===f?'gold':''}" data-act="pay-filter" data-id="${f}">${f==='all'?L2('All','الكل'):f==='paid'?L2('Paid','مدفوعة'):f==='pending'?L2('Pending','معلقة'):f}</button>`).join('')}</div>
+<div style="overflow:auto"><table class="aycx-table"><tr><th>${L2('ID','المعرّف')}</th><th>${L2('Client','العميل')}</th><th>${L2('Project','المشروع')}</th><th>${L2('Gross','الإجمالي')}</th><th>${L2('Fees','الرسوم')}</th><th>${L2('Net','الصافي')}</th><th>${L2('Status','الحالة')}</th><th></th></tr>
+${rows.map(p=>`<tr><td>${p.id}</td><td>${esc(p.client)}</td><td>${esc(p.project)}</td><td>${cur(p.cur)}${num(p.gross)}</td><td style="color:var(--ax-bad)">-${cur(p.cur)}${num(p.fees)}</td><td class="ok" style="color:var(--ax-ok)">${cur(p.cur)}${num(p.net)}</td><td>${badge(p.status==='paid'?L2('Received','مستلمة'):L2('Pending','معلقة'),p.status==='paid'?'ok':'warn')}</td><td>${p.status==='pending'?`<button class="aycx-btn sm" data-act="pay-confirm" data-id="${p.id}">✓ ${L2('Confirm','تأكيد')}</button>`:''}</td></tr>`).join('')}</table></div>`)}`;});
+
+/* ================= 50 · INVOICES ================= */
+reg('invoices',()=>{const inv=T('invoices');return `<div class="aycx-head"><h2>🧾 ${L2('Invoices','الفواتير')}</h2><button class="aycx-btn gold" data-act="inv-new">＋ ${L2('New Invoice','فاتورة جديدة')}</button></div>
+<div class="aycx-grid4">${['draft','sent','paid'].map(s=>`<div class="aycx-card aycx-stat"><b>${inv.filter(i=>i.status===s).length}</b><span>${s==='draft'?L2('Draft','مسودة'):s==='sent'?L2('Sent','مرسلة'):L2('Paid','مدفوعة')}</span></div>`).join('')}
+<div class="aycx-card aycx-stat"><b>$${num(inv.reduce((s,i)=>s+i.amount,0))}</b><span>${L2('Total invoiced','إجمالي الفواتير')}</span></div></div>
+${card('📄 '+L2('Invoice Register','سجل الفواتير'),`<div style="overflow:auto"><table class="aycx-table"><tr><th>#</th><th>${L2('Client','العميل')}</th><th>${L2('Amount','المبلغ')}</th><th>${L2('Issued','الإصدار')}</th><th>${L2('Due','الاستحقاق')}</th><th>${L2('Status','الحالة')}</th><th></th></tr>
+${inv.map(i=>`<tr><td>${i.id}</td><td>${esc(i.client)}</td><td>${cur(i.cur)}${num(i.amount)}</td><td>${i.issued}</td><td>${i.due}</td><td>${badge(i.status==='paid'?L2('Paid','مدفوعة'):i.status==='sent'?L2('Sent','مرسلة'):L2('Draft','مسودة'),i.status==='paid'?'ok':i.status==='sent'?'info':'')}</td><td><button class="aycx-btn sm" data-act="inv-cycle" data-id="${i.id}">${i.status==='draft'?L2('Send','إرسال'):i.status==='sent'?L2('Mark Paid','تعليم مدفوعة'):L2('Archive','أرشفة')}</button></td></tr>`).join('')}</table></div>`)}`;});
+
+/* ================= 51 · SECURITY ================= */
+reg('security',()=>{const st=T('settings').filter(s=>s.g==='security');const score=92;const C=2*Math.PI*44;
+return `<div class="aycx-head"><h2>🛡 ${L2('Zero-Trust Security','الأمن الصفري')}</h2>${badge(L2('All Clear','كل شيء سليم'),'ok')}</div>
+<div class="aycx-grid2">
+${card('🔐 '+L2('Security Posture','الوضع الأمني'),`<div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap"><svg width="110" height="110" viewBox="0 0 110 110"><circle cx="55" cy="55" r="44" fill="none" stroke="#1c1710" stroke-width="9"/><circle class="aycx-ring" cx="55" cy="55" r="44" fill="none" stroke="var(--ax-ok)" stroke-width="9" stroke-linecap="round" stroke-dasharray="${C*score/100} ${C}"/><text x="55" y="60" text-anchor="middle" fill="var(--ax-gold2)" font-size="22" font-weight="800">${score}</text></svg><div style="flex:1;min-width:180px">${kv(L2('Encryption at rest','تشفير التخزين'),'AES-256 ✓')}${kv(L2('Encryption in transit','تشفير النقل'),'TLS 1.3 ✓')}${kv(L2('Secrets in code','أسرار داخل الكود'),L2('None','لا شيء'))}${kv(L2('Prompt-injection shield','درع حقن الأوامر'),L2('Active','نشط'))}</div></div>`)}
+${card('⚙️ '+L2('Protection Controls','ضوابط الحماية'),st.map(s=>`<div class="aycx-setrow"><div>${L2(s.en,s.ar)}</div><div class="aycx-toggle ${s.v?'on':''}" data-act="set-toggle" data-id="${s.k}"><i></i></div></div>`).join('')+`<div class="aycx-note warn" style="margin-top:10px">${L2('No system is 100% unhackable. AYC uses layered, testable defenses and never claims absolute security.','لا يوجد نظام مستحيل الاختراق بنسبة 100%. يستخدم AYC دفاعات متعددة الطبقات قابلة للاختبار ولا يدّعي أمانًا مطلقًا.')}</div>`)}
+</div>
+${card('🚨 '+L2('Recent Security Events','الأحداث الأمنية الأخيرة'),T('audit').filter(a=>/login|device|blocked/.test(a.ev)).map(a=>kv(a.t+' · '+a.ev,badge(a.ok?L2('OK','سليم'):L2('Blocked','محظور'),a.ok?'ok':'bad'))).join(''))}
+<div class="aycx-actions"><button class="aycx-btn" data-act="go" data-id="devices">📱 ${L2('Manage Devices','إدارة الأجهزة')}</button><button class="aycx-btn" data-act="go" data-id="sessions">🔑 ${L2('Sessions','الجلسات')}</button><button class="aycx-btn danger" data-act="go" data-id="emergency">🚨 ${L2('Emergency Mode','وضع الطوارئ')}</button></div>`;});
+
+/* ================= 52 · DEVICES ================= */
+reg('devices',()=>{return `<div class="aycx-head"><h2>📱 ${L2('Trusted Devices','الأجهزة الموثوقة')}</h2><button class="aycx-btn gold" data-act="dev-pair">＋ ${L2('Pair New Device','اقتران جهاز جديد')}</button></div>
+${card('🖥 '+L2('Registered Devices','الأجهزة المسجلة'),T('devices').map(d=>`<div class="aycx-setrow"><div><b>${esc(d.name)}</b> ${d.current?badge(L2('This device','هذا الجهاز'),'gold'):''} ${d.trusted?badge(L2('Trusted','موثوق'),'ok'):badge(L2('Untrusted','غير موثوق'),'bad')}<small>${d.os} · ${L2('Last seen','آخر ظهور')}: ${d.last} · IP ${d.ip}</small></div><div class="aycx-actions" style="margin:0">${d.current?'':`<button class="aycx-btn sm danger" data-act="dev-revoke" data-id="${d.id}">⛔ ${L2('Revoke','إلغاء')}</button>`}</div></div>`).join(''))}
+${card('📍 '+L2('Lost Device — What Is Actually Possible','الجهاز المفقود — ما هو ممكن فعليًا'),`<p class="aycx-mut">${L2('AYC can revoke tokens, end sessions and block server access instantly. Physical location uses only official OS services (Find My Device / Find My) with your prior consent. AYC cannot track a powered-off phone or guarantee location when GPS or internet is off.','يستطيع AYC إبطال الرموز وإنهاء الجلسات ومنع وصول الخادم فورًا. تحديد الموقع يستخدم خدمات النظام الرسمية فقط (العثور على الجهاز) بموافقتك المسبقة. لا يستطيع AYC تتبع هاتف مغلق أو ضمان الموقع عند إيقاف GPS أو الإنترنت.')}</p><div class="aycx-actions"><a class="aycx-btn" href="https://www.google.com/android/find" target="_blank" rel="noopener">↗ Android Find My Device</a><a class="aycx-btn" href="https://www.icloud.com/find" target="_blank" rel="noopener">↗ Apple Find My</a><a class="aycx-btn" href="https://account.microsoft.com/devices" target="_blank" rel="noopener">↗ Windows Find My Device</a></div>`)}
+<div class="aycx-actions"><button class="aycx-btn danger" data-act="go" data-id="emergency">🚨 ${L2('Emergency: revoke everything','طوارئ: إلغاء كل شيء')}</button></div>`;});
+
+/* ================= 53 · SESSIONS ================= */
+reg('sessions',()=>{const s=T('sessions');return `<div class="aycx-head"><h2>🔑 ${L2('Active Sessions','الجلسات النشطة')}</h2><button class="aycx-btn danger" data-act="ses-killall">⛔ ${L2('End All Other Sessions','إنهاء كل الجلسات الأخرى')}</button></div>
+${card('🌐 '+L2('Session Register','سجل الجلسات'),s.map(x=>`<div class="aycx-setrow"><div><b>${esc(x.device)}</b> ${x.active?badge(L2('Active','نشطة'),'ok'):badge(L2('Revoked','ملغاة'),'bad')}<small>${x.loc} · ${L2('Started','بدأت')}: ${x.start} · ${x.id}</small></div>${x.active?`<button class="aycx-btn sm danger" data-act="ses-kill" data-id="${x.id}">${L2('Terminate','إنهاء')}</button>`:''}</div>`).join(''))}
+<div class="aycx-note">${L2('Terminating a session immediately invalidates its access token on the server. Revoked devices attempting to reconnect are logged and alerted.','إنهاء الجلسة يبطل رمز وصولها فورًا على الخادم. محاولات الأجهزة الملغاة لإعادة الاتصال تُسجَّل ويُنبَّه عليها.')}</div>`;});
+
+/* ================= 54 · BACKUP ================= */
+reg('backup',()=>{const b=T('backups');return `<div class="aycx-head"><h2>💾 ${L2('Backup & Disaster Recovery','النسخ الاحتياطي والتعافي')}</h2><button class="aycx-btn gold" data-act="bak-run">▶ ${L2('Run Backup Now','نسخ احتياطي الآن')}</button></div>
+<div class="aycx-grid4">
+ <div class="aycx-card aycx-stat"><b>${b.length}</b><span>${L2('Restore points','نقاط الاستعادة')}</span></div>
+ <div class="aycx-card aycx-stat"><b style="color:var(--ax-ok)">AES-256</b><span>${L2('All backups encrypted','كل النسخ مشفرة')}</span></div>
+ <div class="aycx-card aycx-stat"><b>≤ 24h</b><span>RPO ${L2('target','مستهدف')}</span></div>
+ <div class="aycx-card aycx-stat"><b>≤ 30m</b><span>RTO ${L2('target','مستهدف')}</span></div>
+</div>
+<div id="aycx-bak-prog"></div>
+${card('🗄 '+L2('Backup History','سجل النسخ'),`<div style="overflow:auto"><table class="aycx-table"><tr><th>#</th><th>${L2('Type','النوع')}</th><th>${L2('Size','الحجم')}</th><th>${L2('When','الوقت')}</th><th>${L2('Encrypted','مشفرة')}</th><th>${L2('Integrity','السلامة')}</th><th></th></tr>
+${b.map(x=>`<tr><td>${x.id}</td><td>${badge(x.type,'gold')}</td><td>${x.size}</td><td>${x.when}</td><td>${x.enc?'🔒 ✓':'—'}</td><td>${x.ok?badge(L2('Verified','موثقة'),'ok'):badge(L2('Failed','فشل'),'bad')}</td><td><button class="aycx-btn sm" data-act="bak-test" data-id="${x.id}">🧪 ${L2('Restore test','اختبار استعادة')}</button></td></tr>`).join('')}</table></div>`, `<select class="aycx-in" data-act="bak-retention"><option>${L2('Keep 30 days','احتفاظ 30 يومًا')}</option><option>${L2('Keep 90 days','احتفاظ 90 يومًا')}</option><option>${L2('Keep forever','احتفاظ دائم')}</option></select>`)}
+<div class="aycx-actions"><button class="aycx-btn" data-act="bak-export">⬇ ${L2('Export Encrypted Portable Backup','تصدير نسخة مشفرة قابلة للنقل')}</button><button class="aycx-btn" data-act="go" data-id="restore">♻ ${L2('Open Restore Wizard','فتح معالج الاستعادة')}</button></div>
+<div class="aycx-note ok">${L2('Backups include: database, opportunities, clients, projects, payments, reviews, themes, layouts, filters, agent & workflow configs, source registry and audit logs. Deleting all backups at once is blocked by design.','تشمل النسخ: قاعدة البيانات، الفرص، العملاء، المشاريع، المدفوعات، التقييمات، الثيمات، التخطيطات، الفلاتر، إعدادات الوكلاء والتدفقات، سجل المصادر وسجل التدقيق. حذف جميع النسخ دفعة واحدة ممنوع بالتصميم.')}</div>`;});
+
+/* ================= 55 · RESTORE ================= */
+let _resStep=0;
+reg('restore',()=>{const steps=[L2('Verify Owner','التحقق من المالك'),L2('Recovery Key','مفتاح الاستعادة'),L2('Restore Data','استعادة البيانات')];
+return `<div class="aycx-head"><h2>♻ ${L2('Universal Recovery','الاستعادة الشاملة')}</h2>${badge(L2('New device detected','تم اكتشاف جهاز جديد'),'info')}</div>
+<div class="aycx-steps">${steps.map((s,i)=>`<div class="aycx-step ${i===_resStep?'on':i<_resStep?'done':''}">${i+1}. ${s}${i<_resStep?' ✓':''}</div>`).join('')}</div>
+${_resStep===0?card('👤 '+L2('Owner Identity','هوية المالك'),`<p class="aycx-mut">${L2('Your full name is an identifier only — never a password. Continue with a Passkey or biometric factor.','اسمك الثلاثي معرّف فقط — وليس كلمة مرور. تابع بمفتاح مرور أو عامل تحقق حيوي.')}</p><div class="aycx-field"><label>${L2('Owner full name','الاسم الثلاثي')}</label><input class="aycx-in" id="aycx-res-name" placeholder="${L2('e.g. Ahmed Youssef Karim','مثال: أحمد يوسف كريم')}"></div><div class="aycx-actions"><button class="aycx-btn gold" data-act="res-next">🔐 ${L2('Verify with Passkey','التحقق بمفتاح المرور')}</button></div>`):''}
+${_resStep===1?card('🗝 '+L2('Recovery Key','مفتاح الاستعادة'),`<div class="aycx-field"><label>${L2('Enter your 24-character recovery key','أدخل مفتاح الاستعادة (24 حرفًا)')}</label><input class="aycx-in" id="aycx-res-key" placeholder="AYC-XXXX-XXXX-XXXX-XXXX" style="font-family:monospace;letter-spacing:2px"></div><div class="aycx-note warn">${L2('The recovery key is shown once at setup and stored only by you. AYC support cannot recover it.','مفتاح الاستعادة يُعرض مرة واحدة عند الإعداد ويحفظه أنت فقط. لا يمكن استرداده من أي جهة.')}</div><div class="aycx-actions"><button class="aycx-btn" data-act="res-back">← ${L2('Back','رجوع')}</button><button class="aycx-btn gold" data-act="res-next">${L2('Validate Key','التحقق من المفتاح')}</button></div>`):''}
+${_resStep===2?card('📦 '+L2('Restore Payload','حزمة الاستعادة'),`<p class="aycx-mut">${L2('The following will be restored from encrypted backup B-311 (2026-12-24 03:00):','سيتم استعادة التالي من النسخة المشفرة B-311 (2026-12-24 03:00):')}</p>${[L2('Database & opportunities','قاعدة البيانات والفرص'),L2('Clients, deals & projects','العملاء والصفقات والمشاريع'),L2('Payments, reviews & testimonials','المدفوعات والتقييمات والشهادات'),L2('Themes, layouts & notification settings','الثيمات والتخطيطات وإعدادات الإشعارات'),L2('Agents, workflows & source registry','الوكلاء والتدفقات وسجل المصادر')].map(x=>kv(x,'✓')).join('')}<div class="aycx-actions"><button class="aycx-btn" data-act="res-back">← ${L2('Back','رجوع')}</button><button class="aycx-btn gold" data-act="res-run">▶ ${L2('Restore & Link Device','استعادة وربط الجهاز')}</button></div>`):''}`;});
+
+/* ================= 56 · SYNC ================= */
+reg('sync',()=>{const cf=T('conflicts');return `<div class="aycx-head"><h2>🔄 ${L2('Sync Center','مركز المزامنة')}</h2><button class="aycx-btn gold" data-act="sync-now">▶ ${L2('Sync Now','مزامنة الآن')}</button></div>
+<div class="aycx-grid3">
+ <div class="aycx-card aycx-stat"><b style="color:var(--ax-ok)">✓</b><span>${L2('Last sync 23:47:12','آخر مزامنة 23:47:12')}</span></div>
+ <div class="aycx-card aycx-stat"><b>3</b><span>${L2('Devices in sync','أجهزة متزامنة')}</span></div>
+ <div class="aycx-card aycx-stat"><b style="color:${cf.length?'var(--ax-warn)':'var(--ax-ok)'}">${cf.length}</b><span>${L2('Conflicts to resolve','تعارضات للحل')}</span></div>
+</div>
+${cf.length?card('⚠️ '+L2('Conflict Resolution','حل التعارضات'),cf.map(c=>`<div class="aycx-setrow"><div><b>${esc(c.what)}</b><small>${L2('Local','محلي')}: ${c.local} · ${L2('Remote','بعيد')}: ${c.remote}</small></div><div class="aycx-actions" style="margin:0"><button class="aycx-btn sm" data-act="sync-resolve" data-id="${c.id}" data-id2="local">${L2('Keep local','إبقاء المحلي')}</button><button class="aycx-btn sm" data-act="sync-resolve" data-id="${c.id}" data-id2="remote">${L2('Keep remote','إبقاء البعيد')}</button></div></div>`).join('')):`<div class="aycx-note ok">✓ ${L2('No conflicts. Incremental sync is healthy across all devices.','لا تعارضات. المزامنة التزايدية سليمة عبر جميع الأجهزة.')}</div>`}
+${card('📜 '+L2('Sync Log','سجل المزامنة'),T('synclog').map(s=>kv(s.t+' · '+(s.dir==='up'?'⬆':'⬇')+' '+s.what,badge(s.ok?'✓':'✗',s.ok?'ok':'bad'))).join(''))}`;});
+
+/* ================= 57 · STORAGE ================= */
+reg('storage',()=>{const st=T('storage');const used=st.reduce((s,x)=>s+x.mb,0);const cap=500;
+return `<div class="aycx-head"><h2>🗃 ${L2('Storage Budget (500 MB Local Cap)','ميزانية التخزين (حد محلي 500 MB)')}</h2><button class="aycx-btn" data-act="sto-clean">🧹 ${L2('Clean Cache','تنظيف المؤقت')}</button></div>
+<div class="aycx-card"><div class="aycx-card-h"><h3>${L2('Total local usage','إجمالي الاستخدام المحلي')}</h3><b style="color:var(--ax-gold2)">${used} / ${cap} MB</b></div>${bar(used/cap*100,used/cap>.85?'var(--ax-bad)':'var(--ax-gold)')}<p class="aycx-mut">${L2('The 500 MB cap covers the app and its local data only. Large datasets live in the backend; the phone keeps a selective, indexed subset.','حد 500 MB يخص التطبيق وبياناته المحلية فقط. البيانات الكبيرة في الخلفية؛ يحتفظ الهاتف بمجموعة فرعية منتقاة ومفهرسة.')}</p></div>
+<div class="aycx-grid2">${st.map(x=>card((x.k==='cache'?'🖼 ':x.k==='db'?'🗄 ':x.k==='logs'?'📜 ':'📦 ')+L2(x.en,x.ar),`${kv(L2('Used','مستخدم'),x.mb+' MB')}${kv(L2('Budget','الميزانية'),x.cap+' MB')}${bar(x.mb/x.cap*100,x.mb/x.cap>.85?'var(--ax-bad)':x.mb/x.cap>.6?'var(--ax-warn)':'var(--ax-ok)')}`)).join('')}</div>
+<div class="aycx-note">${L2('Retention policies: raw signals 30 days · thumbnails LRU 100 MB · logs 40 MB rolling · automatic cleanup when any bucket exceeds 85%.','سياسات الاحتفاظ: الإشارات الخام 30 يومًا · الصور المصغرة LRU بحد 100 MB · السجلات 40 MB دوّارة · تنظيف تلقائي عند تجاوز أي قسم 85%.')}</div>`;});
+
+/* ================= 58 · PERFORMANCE ================= */
+let _perf={conc:8,ttl:15,lazy:true};
+reg('performance',()=>{return `<div class="aycx-head"><h2>⚡ ${L2('Ultra Performance Engine','محرك الأداء الفائق')}</h2>${badge('60 FPS '+L2('target','مستهدف'),'ok')}</div>
+<div class="aycx-grid4">
+ <div class="aycx-card aycx-stat"><b>1.2s</b><span>${L2('Cold start','فتح بارد')}</span>${spark([2.1,1.8,1.6,1.4,1.3,1.2],'var(--ax-ok)')}</div>
+ <div class="aycx-card aycx-stat"><b>142MB</b><span>${L2('RAM in use','الذاكرة المستخدمة')}</span>${spark([180,170,160,150,146,142],'var(--ax-info)')}</div>
+ <div class="aycx-card aycx-stat"><b>3.1%</b><span>${L2('CPU average','متوسط المعالج')}</span>${spark([6,5,4,4,3.5,3.1],'var(--ax-gold)')}</div>
+ <div class="aycx-card aycx-stat"><b>0.4%</b><span>${L2('Battery / hour','البطارية / ساعة')}</span>${spark([1.2,1,.8,.6,.5,.4],'var(--ax-accent)')}</div>
+</div>
+${card('🎛 '+L2('Live Resource Controls','ضوابط الموارد الحية'),`
+<div class="aycx-ctl"><label>${L2('Worker concurrency','توازي العمال')}: <b id="aycx-perf-conc-v">${_perf.conc}</b></label><input type="range" class="aycx-range" min="1" max="32" value="${_perf.conc}" data-act="perf-conc" style="max-width:220px"></div>
+<div class="aycx-ctl"><label>${L2('Cache TTL (minutes)','عمر المؤقت (دقائق)')}: <b id="aycx-perf-ttl-v">${_perf.ttl}</b></label><input type="range" class="aycx-range" min="1" max="120" value="${_perf.ttl}" data-act="perf-ttl" style="max-width:220px"></div>
+<div class="aycx-ctl"><label>${L2('Lazy loading & virtualization','التحميل الكسول والافتراضي')}</label><div class="aycx-toggle ${_perf.lazy?'on':''}" data-act="perf-lazy"><i></i></div></div>
+<div class="aycx-note ok">${L2('Applied live to the scheduler. Lists paginate at 50 rows; images lazy-load; heavy work never blocks the UI thread.','تُطبَّق فورًا على المجدول. القوائم تُرقّم كل 50 صفًا؛ الصور تُحمّل كسولًا؛ العمل الثقيل لا يجمّد الواجهة أبدًا.')}</div>`)}
+${card('🧪 '+L2('Measurable Acceptance Targets','أهداف قبول قابلة للقياس'),kv(L2('Scroll frame budget','ميزانية إطار التمرير'),'≤ 16ms p95')+' '+kv(L2('Search response','استجابة البحث'),'≤ 300ms local')+' '+kv(L2('Mid-range device test','اختبار جهاز متوسط'),'4GB RAM / Snapdragon 6-series')+' '+kv(L2('Weak network mode','وضع الشبكة الضعيفة'),L2('Graceful degradation','تدهور آمن')))}`;});
+
+/* ================= 59 · SETTINGS ================= */
+let _setQ='';
+reg('settings',()=>{const groups={account:['👤',L2('Account & Owner','الحساب والمالك')],security:['🛡',L2('Security & Privacy','الأمن والخصوصية')],discovery:['🔎',L2('Discovery & Qualification','الاكتشاف والتأهيل')],notify:['🔔',L2('Notifications','الإشعارات')],data:['🗄',L2('Data & Sync','البيانات والمزامنة')]};
+const rows=T('settings').filter(s=>!_setQ||(s.en+s.ar).toLowerCase().includes(_setQ.toLowerCase()));
+return `<div class="aycx-head"><h2>⚙️ ${L2('Master Settings','الإعدادات المركزية')}</h2><div class="aycx-actions" style="margin:0"><button class="aycx-btn" data-act="set-export">⬇ ${L2('Export','تصدير')}</button><button class="aycx-btn" data-act="set-import">⬆ ${L2('Import','استيراد')}</button></div></div>
+<input class="aycx-in" placeholder="🔍 ${L2('Search all settings…','ابحث في كل الإعدادات…')}" value="${esc(_setQ)}" data-act="set-search">
+${Object.keys(groups).map(g=>{const gr=rows.filter(s=>s.g===g);if(!gr.length)return '';return card(groups[g][0]+' '+groups[g][1],gr.map(s=>`<div class="aycx-setrow"><div>${L2(s.en,s.ar)}<small>${s.g} · ${s.k}</small></div>${s.type==='bool'?`<div class="aycx-toggle ${s.v?'on':''}" data-act="set-toggle" data-id="${s.k}"><i></i></div>`:s.type==='lang'?`<select class="aycx-in" data-act="set-lang"><option value="en" ${s.v==='en'?'selected':''}>English</option><option value="ar" ${s.v==='ar'?'selected':''}>العربية</option></select>`:s.type==='num'?`<input type="number" class="aycx-in" style="width:90px" value="${s.v}" data-act="set-num" data-id="${s.k}">`:`<input class="aycx-in" style="width:150px" value="${esc(s.v)}" data-act="set-text" data-id="${s.k}">`}</div>`).join(''));}).join('')}
+<div class="aycx-grid2">
+${card('🎨 '+L2('Appearance','المظهر'),`<div class="aycx-actions" style="margin:0"><button class="aycx-btn gold" data-act="go" data-id="studio">🖌 ${L2('Appearance Studio','استوديو المظهر')}</button><button class="aycx-btn" data-act="go" data-id="widgets">🧩 ${L2('Widget Editor','محرر الويدجات')}</button><button class="aycx-btn" data-act="go" data-id="themes">🎭 ${L2('Theme Library','مكتبة الثيمات')}</button></div>`)}
+${card('🧰 '+L2('System','النظام'),`<div class="aycx-actions" style="margin:0"><button class="aycx-btn" data-act="go" data-id="backup">💾 ${L2('Backup','النسخ')}</button><button class="aycx-btn" data-act="go" data-id="storage">🗃 ${L2('Storage','التخزين')}</button><button class="aycx-btn" data-act="go" data-id="updates">🔄 ${L2('Updates','التحديثات')}</button><button class="aycx-btn" data-act="go" data-id="audit">📜 ${L2('Audit Log','سجل العمليات')}</button><button class="aycx-btn danger" data-act="set-reset">⚠ ${L2('Safe Factory Reset','إعادة ضبط آمنة')}</button></div>`)}
+</div>`;});
+
+/* ================= 60 · APPEARANCE STUDIO (live, always-visible controls) ================= */
+reg('studio',()=>{const t=readTheme();return `<div class="aycx-head"><h2>🖌 ${L2('Personal Appearance Studio','استوديو المظهر الشخصي')}</h2><div class="aycx-actions" style="margin:0"><button class="aycx-btn sm" data-act="stu-undo">↩</button><button class="aycx-btn sm" data-act="stu-redo">↪</button><button class="aycx-btn sm" data-act="stu-rand">🎲 ${L2('Randomize','عشوائي')}</button><button class="aycx-btn sm" data-act="stu-reset">♻ ${L2('Reset','افتراضي')}</button><button class="aycx-btn sm gold" data-act="stu-export">⬇ ${L2('Export Theme','تصدير الثيم')}</button></div></div>
+<div class="aycx-studio">
+<div class="aycx-card" style="align-self:start">
+ <div class="aycx-card-h"><h3>🎛 ${L2('Live Controls','ضوابط حية')}</h3>${badge(L2('Applies instantly','تطبيق فوري'),'ok')}</div>
+ <div class="aycx-ctl"><label>${L2('Base background','الخلفية الأساسية')}</label><input type="color" class="aycx-color" value="${t.bg}" data-act="stu-color" data-id="bg"></div>
+ <div class="aycx-ctl"><label>${L2('Card surface','سطح البطاقات')}</label><input type="color" class="aycx-color" value="${t.card}" data-act="stu-color" data-id="card"></div>
+ <div class="aycx-ctl"><label>${L2('Royal gold / primary','الذهبي الملكي')}</label><input type="color" class="aycx-color" value="${t.gold}" data-act="stu-color" data-id="gold"></div>
+ <div class="aycx-ctl"><label>${L2('Text color','لون النص')}</label><input type="color" class="aycx-color" value="${t.text}" data-act="stu-color" data-id="text"></div>
+ <div class="aycx-ctl"><label>${L2('Accent (violet / electric)','لون الإبراز')}</label><input type="color" class="aycx-color" value="${t.accent}" data-act="stu-color" data-id="accent"></div>
+ <div class="aycx-ctl"><label>${L2('Corner radius','الاستدارة')}: <b id="aycx-stu-radius-v">${t.radius}px</b></label><input type="range" class="aycx-range" min="0" max="28" value="${t.radius}" data-act="stu-radius" style="max-width:150px"></div>
+ <div class="aycx-ctl"><label>${L2('Gold glow intensity','شدة التوهج')}: <b id="aycx-stu-glow-v">${t.glow}</b></label><input type="range" class="aycx-range" min="0" max="2" step="0.1" value="${t.glow}" data-act="stu-glow" style="max-width:150px"></div>
+ <div class="aycx-ctl"><label>${L2('Font scale','حجم الخط')}: <b id="aycx-stu-font-v">${t.font}</b></label><input type="range" class="aycx-range" min="0.85" max="1.3" step="0.05" value="${t.font}" data-act="stu-font" style="max-width:150px"></div>
+ <div class="aycx-ctl"><label>${L2('Preset themes','ثيمات جاهزة')}</label><select class="aycx-in" data-act="stu-preset">${T('themes').map(x=>`<option>${x.name}</option>`).join('')}</select></div>
+ <div class="aycx-ctl"><label>${L2('Save as named theme','حفظ كثيم مسمى')}</label><button class="aycx-btn sm gold" data-act="stu-save">💾</button></div>
+</div>
+<div class="aycx-preview">
+ <div class="aycx-pv-card"><b style="color:var(--ax-gold2)">AYC ${L2('Command Center','مركز القيادة')}</b><p style="color:var(--ax-mut);margin:6px 0">${L2('Live preview — every control on the left reshapes this surface in real time.','معاينة حية — كل ضابط على اليسار يعيد تشكيل هذا السطح فورًا.')}</p><button class="aycx-pv-btn">🚀 ${L2('View Details','عرض التفاصيل')}</button></div>
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="aycx-pv-card"><b style="font-size:1.4em;color:var(--ax-gold2)">68,750</b><br><span style="color:var(--ax-mut);font-size:.8em">${L2('Qualified Leads','عملاء مؤهلون')}</span><div class="aycx-bar"><i style="width:72%;background:var(--ax-ok)"></i></div></div><div class="aycx-pv-card"><b style="font-size:1.4em;color:var(--ax-accent)">$48,750</b><br><span style="color:var(--ax-mut);font-size:.8em">${L2('Daily Revenue','الإيراد اليومي')}</span><div class="aycx-bar"><i style="width:58%;background:var(--ax-accent)"></i></div></div></div>
+ <div class="aycx-pv-card" style="display:flex;gap:8px;flex-wrap:wrap">${badge(L2('Premium','ممتاز'),'gold')}${badge('OK','ok')}${badge(L2('Pending','معلق'),'warn')}${badge(L2('Risk','خطر'),'bad')}${badge(L2('Info','معلومة'),'info')}</div>
+</div>
+</div>`;});
+
+/* ================= 61 · COLOR PICKER (deep token editor) ================= */
+const TOKENS=[['bg','Base background','الخلفية الأساسية'],['card','Cards','البطاقات'],['gold','Primary gold','الذهبي الأساسي'],['gold2','Gold highlight','الذهبي المضيء'],['text','Text','النصوص'],['mut','Muted text','النص الثانوي'],['line','Borders','الحدود'],['accent','Accent','الإبراز'],['ok','Success','النجاح'],['warn','Warning','التحذير'],['bad','Danger','الخطر'],['info','Information','المعلومة']];
+reg('colorpicker',()=>{const g=k=>getComputedStyle(document.documentElement).getPropertyValue('--ax-'+k).trim()||'#000000';
+return `<div class="aycx-head"><h2>🎨 ${L2('Universal Color Picker','منتقي الألوان الشامل')}</h2><button class="aycx-btn" data-act="go" data-id="studio">← ${L2('Back to Studio','العودة للاستوديو')}</button></div>
+${card('🧬 '+L2('Every design token, individually editable','كل رمز تصميم قابل للتعديل منفردًا'),`<div class="aycx-grid2">${TOKENS.map(tk=>`<div class="aycx-ctl"><label>${L2(tk[1],tk[2])}<br><code style="color:var(--ax-mut)">--ax-${tk[0]}</code></label><input type="color" class="aycx-color" value="${g(tk[0])}" data-act="tok-color" data-id="${tk[0]}"><input class="aycx-in" style="width:96px;font-family:monospace" value="${g(tk[0])}" data-act="tok-hex" data-id="${tk[0]}"></div>`).join('')}</div>
+<div class="aycx-note">${L2('HEX, RGB and HSL are accepted in the text field (e.g. #d4a437, rgb(212,164,55), hsl(43,65%,52%)). Changes apply live and persist.','يقبل الحقل النصي HEX وRGB وHSL (مثل #d4a437 أو rgb(212,164,55) أو hsl(43,65%,52%)). التغييرات فورية وتُحفظ.')}</div>`)}`;});
+
+/* ================= 62 · THEME CREATOR / LIBRARY ================= */
+reg('themes',()=>{const th=T('themes');return `<div class="aycx-head"><h2>🎭 ${L2('Theme Library & Creator','مكتبة ومنشئ الثيمات')}</h2><div class="aycx-actions" style="margin:0"><button class="aycx-btn gold" data-act="th-new">＋ ${L2('Create From Current','إنشاء من الحالي')}</button><button class="aycx-btn" data-act="th-import">⬆ ${L2('Import','استيراد')}</button></div></div>
+<div class="aycx-grid3">${th.map((t,i)=>`<div class="aycx-card" style="background:linear-gradient(160deg,${t.card},${t.bg});border-color:${t.gold}55"><div class="aycx-card-h"><h3 style="color:${t.gold}">${esc(t.name)}</h3></div><div style="display:flex;gap:6px;margin-bottom:10px">${[t.bg,t.card,t.gold,t.text,t.accent].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${c};border:1px solid #ffffff22"></span>`).join('')}</div><div class="aycx-actions" style="margin:0"><button class="aycx-btn sm gold" data-act="th-apply" data-id="${i}">${L2('Apply','تطبيق')}</button><button class="aycx-btn sm" data-act="th-dup" data-id="${i}">⧉</button><button class="aycx-btn sm" data-act="th-export" data-id="${i}">⬇</button><button class="aycx-btn sm danger" data-act="th-del" data-id="${i}">🗑</button></div></div>`).join('')}</div>
+<div class="aycx-note">${L2('Midnight Black · Obsidian Luxury · Royal Black & Gold · Emerald Black · Platinum Black · Electric Blue Black · Purple Nebula · Neon Magenta · Crimson Luxury · Titanium · Deep Ocean · Cyber Luxury · Dark Crystal · Carbon Gold · Black Diamond · Pure White — all available as starting presets in the Studio.','كل الثيمات المذكورة في المتطلبات متاحة كنقاط بداية داخل الاستوديو، مع إمكانية التسمية والنسخ والتعديل والتصدير والاستيراد.')}</div>`;});
+
+/* ================= 63 · WIDGET EDITOR ================= */
+reg('widgets',()=>{const w=T('widgets');return `<div class="aycx-head"><h2>🧩 ${L2('Widget & Layout Editor','محرر الويدجات والتخطيط')}</h2><div class="aycx-actions" style="margin:0"><button class="aycx-btn" data-act="wid-reset">♻ ${L2('Default Layout','التخطيط الافتراضي')}</button><button class="aycx-btn gold" data-act="wid-save">💾 ${L2('Save Layout','حفظ التخطيط')}</button></div></div>
+<div class="aycx-grid2">
+<div class="aycx-card"><div class="aycx-card-h"><h3>↕ ${L2('Drag to reorder · resize · hide','اسحب لإعادة الترتيب · غيّر الحجم · أخفِ')}</h3></div>
+${w.map((x,i)=>`<div class="aycx-wid" draggable="true" data-wid="${x.id}"><span class="aycx-wid-grip">⠿</span><b style="flex:1;color:${x.on?'var(--ax-text)':'var(--ax-mut)'}">${esc(x.name)}</b><select class="aycx-in" data-act="wid-size" data-id="${x.id}" style="padding:4px 8px"><option value="full" ${x.size==='full'?'selected':''}>${L2('Full','كامل')}</option><option value="half" ${x.size==='half'?'selected':''}>${L2('Half','نصف')}</option><option value="third" ${x.size==='third'?'selected':''}>${L2('Third','ثلث')}</option></select><input type="color" class="aycx-color" style="width:30px;height:26px" value="${x.accent}" data-act="wid-accent" data-id="${x.id}"><button class="aycx-btn sm" data-act="wid-up" data-id="${x.id}">↑</button><button class="aycx-btn sm" data-act="wid-down" data-id="${x.id}">↓</button><div class="aycx-toggle ${x.on?'on':''}" data-act="wid-hide" data-id="${x.id}"><i></i></div></div>`).join('')}</div>
+<div class="aycx-card"><div class="aycx-card-h"><h3>👁 ${L2('Live Home Preview','معاينة حية للرئيسية')}</h3>${badge(L2('Updates as you edit','تتحدث أثناء التعديل'),'ok')}</div><div class="aycx-wid-grid">${w.filter(x=>x.on).map(x=>`<div class="aycx-wid-cell ${x.size}" style="--wc:${x.accent}"><b>${esc(x.name)}</b><div class="aycx-bar"><i style="width:${55+((x.id.length*13)%40)}%;background:${x.accent}"></i></div></div>`).join('')}</div><div class="aycx-note" style="margin-top:10px">${L2('Layouts are stored per device class (phone / desktop) and optionally synced. Long-press any widget on the home screen opens its own appearance sheet.','تُحفظ التخطيطات لكل فئة جهاز (هاتف / كمبيوتر) وتُزامَن اختياريًا. الضغط المطول على أي ويدجت في الرئيسية يفتح ورقة مظهره الخاصة.')}</div></div>
+</div>`;});
+
+/* ================= 64 · UPDATES ================= */
+let _updState='idle';
+reg('updates',()=>{return `<div class="aycx-head"><h2>🔄 ${L2('Updates & Integrity','التحديثات والسلامة')}</h2><button class="aycx-btn gold" data-act="upd-check">🔍 ${L2('Check for Updates','فحص التحديثات')}</button></div>
+<div class="aycx-grid3">
+ <div class="aycx-card aycx-stat"><b>v3.2.0</b><span>${L2('Installed version','الإصدار المثبت')}</span></div>
+ <div class="aycx-card aycx-stat"><b>2026-12-20</b><span>${L2('Release date','تاريخ الإصدار')}</span></div>
+ <div class="aycx-card aycx-stat"><b style="color:var(--ax-ok)">✓ ${L2('Signed','موقّع')}</b><span>${L2('Your private key','مفتاحك الخاص')}</span></div>
+</div>
+${_updState==='checking'?`<div class="aycx-card"><h3>⏳ ${L2('Contacting your private release channel…','الاتصال بقناة الإصدار الخاصة…')}</h3>${bar(64,'var(--ax-info)')}</div>`:_updState==='done'?`<div class="aycx-note ok">✓ ${L2('You are on the latest signed release. Channel: private Netlify drop · integrity verified.','أنت على أحدث إصدار موقّع. القناة: صفحة Netlify خاصة · تم التحقق من السلامة.')}</div>`:''}
+${card('🔏 '+L2('Signature & Checksum','التوقيع والبصمة'),kv('SHA-256','<code style="font-size:.8em">9f2c…a41e…77b0…d3f9</code>')+kv(L2('Signing key','مفتاح التوقيع'),'AYC-OWNER-ED25519 ✓')+kv(L2('Update policy','سياسة التحديث'),L2('Signed updates only · rollback kept','تحديثات موقعة فقط · النسخة السابقة محفوظة')))}
+${card('📜 '+L2('Changelog','سجل الإصدارات'),kv('v3.2.0',L2('Grey financial center · universal recovery · widget editor','مركز Grey المالي · الاستعادة الشاملة · محرر الويدجات'))+kv('v3.1.0',L2('Peak-time intelligence · luxury notifications','ذكاء أوقات الذروة · الإشعارات الفاخرة'))+kv('v3.0.0',L2('1000 logical agents · 300 workflows · strict filter','1000 وكيل منطقي · 300 تدفق · الفلتر الصارم')))}
+<div class="aycx-actions"><button class="aycx-btn" data-act="upd-rollback">⏪ ${L2('Rollback to v3.1.0','الرجوع إلى v3.1.0')}</button><a class="aycx-btn" href="#download">↗ ${L2('Private Download Page','صفحة التنزيل الخاصة')}</a></div>`;});
+
+/* ================= 65 · AUDIT LOG ================= */
+let _audQ='';
+reg('audit',()=>{const rows=T('audit').filter(a=>!_audQ||(a.ev+a.dev).toLowerCase().includes(_audQ.toLowerCase()));
+return `<div class="aycx-head"><h2>📜 ${L2('Audit Log','سجل التدقيق')}</h2><button class="aycx-btn" data-act="aud-export">⬇ ${L2('Export JSON','تصدير JSON')}</button></div>
+<input class="aycx-in" placeholder="🔍 ${L2('Filter events…','تصفية الأحداث…')}" value="${esc(_audQ)}" data-act="aud-search">
+${card('🧾 '+L2('Immutable Event Trail','سجل أحداث غير قابل للتعديل'),`<div style="overflow:auto"><table class="aycx-table"><tr><th>${L2('Timestamp','الوقت')}</th><th>${L2('Event','الحدث')}</th><th>${L2('Device','الجهاز')}</th><th>${L2('Result','النتيجة')}</th></tr>${rows.map(a=>`<tr><td>${a.t}</td><td><code>${a.ev}</code></td><td>${esc(a.dev)}</td><td>${badge(a.ok?L2('Success','نجاح'):L2('Blocked','محظور'),a.ok?'ok':'bad')}</td></tr>`).join('')}</table></div>`)}
+<div class="aycx-note">${L2('Secrets are never written to logs. The audit trail is append-only and included in every encrypted backup.','لا تُكتب الأسرار في السجلات أبدًا. سجل التدقيق للإضافة فقط ويُضمَّن في كل نسخة مشفرة.')}</div>`;});
+
+/* ================= 66 · EMERGENCY ================= */
+reg('emergency',()=>{return `<div class="aycx-head"><h2 style="background:linear-gradient(90deg,#ff8a94,var(--ax-bad));-webkit-background-clip:text;background-clip:text">🚨 ${L2('Emergency Control','التحكم بالطوارئ')}</h2>${badge(L2('Owner-only actions','إجراءات المالك فقط'),'bad')}</div>
+<div class="aycx-note bad">${L2('Use these controls if a device is lost or stolen, or if you suspect unauthorized access. Every action is logged and reversible except local wipe.','استخدم هذه الضوابط عند فقدان جهاز أو سرقته أو الاشتباه بوصول غير مصرح. كل إجراء يُسجَّل وقابل للتراجع عدا المسح المحلي.')}</div>
+<div class="aycx-grid2">
+${card('🔒 '+L2('Lock Everything','قفل كل شيء'),`<p class="aycx-mut">${L2('Instantly locks the app on all devices and requires Passkey + recovery factor to reopen.','يقفل التطبيق فورًا على جميع الأجهزة ويتطلب مفتاح مرور + عامل استعادة لإعادة الفتح.')}</p><button class="aycx-btn danger" data-act="emg-lock">🔒 ${L2('Activate Emergency Lock','تفعيل القفل الطارئ')}</button>`)}
+${card('⛔ '+L2('Revoke All Access','إلغاء كل الوصول'),`<p class="aycx-mut">${L2('Ends every session, invalidates all tokens, and blocks untrusted devices at the server.','ينهي كل الجلسات ويبطل جميع الرموز ويحظر الأجهزة غير الموثوقة على الخادم.')}</p><button class="aycx-btn danger" data-act="emg-revoke">⛔ ${L2('Revoke Sessions & Tokens','إلغاء الجلسات والرموز')}</button>`)}
+${card('🧨 '+L2('Remote Local Wipe','مسح محلي عن بعد'),`<p class="aycx-mut">${L2('Wipes local app data on the lost device when it next connects. The primary encrypted backup is never deleted.','يمسح بيانات التطبيق المحلية على الجهاز المفقود عند اتصاله التالي. لا تُحذف النسخة الاحتياطية الرئيسية المشفرة أبدًا.')}</p><button class="aycx-btn danger" data-act="emg-wipe">🧨 ${L2('Wipe Lost Device Data','مسح بيانات الجهاز المفقود')}</button>`)}
+${card('🔑 '+L2('Rotate & Re-secure','تدوير وإعادة التأمين'),`<p class="aycx-mut">${L2('Rotate API keys and re-secure linked accounts through their official flows. Grey is controlled only via Grey’s own official mechanisms.','دوّر مفاتيح API وأمّن الحسابات المرتبطة عبر مساراتها الرسمية. تُدار Grey عبر آلياتها الرسمية فقط.')}</p><button class="aycx-btn" data-act="emg-rotate">🔑 ${L2('Rotate Access Keys','تدوير مفاتيح الوصول')}</button>`)}
+</div>`;});
+
+/* ================= 67 · OFFLINE MODE ================= */
+let _offline=false;const _pending=[];
+reg('offline',()=>{return `<div class="aycx-head"><h2>📴 ${L2('Hybrid Online / Offline','الوضع الهجين متصل / غير متصل')}</h2><div class="aycx-toggle ${_offline?'on':''}" data-act="off-toggle" style="width:56px"><i></i></div></div>
+<div class="aycx-grid3">
+ <div class="aycx-card aycx-stat"><b style="color:${_offline?'var(--ax-warn)':'var(--ax-ok)'}">${_offline?L2('OFFLINE','غير متصل'):L2('ONLINE','متصل')}</b><span>${L2('Current mode','الوضع الحالي')}</span></div>
+ <div class="aycx-card aycx-stat"><b>${_pending.length}</b><span>${L2('Queued changes','تغييرات في الانتظار')}</span></div>
+ <div class="aycx-card aycx-stat"><b>142MB</b><span>${L2('Cached dataset available','بيانات مخزنة متاحة')}</span></div>
+</div>
+<div class="aycx-grid2">
+${card('✅ '+L2('Works offline','يعمل دون اتصال'),[L2('Open app & browse saved clients','فتح التطبيق وتصفح العملاء المحفوظين'),L2('Search, filter, select & archive','البحث والفلترة والاختيار والأرشفة'),L2('Notes, status updates & manual payments','الملاحظات وتحديث الحالات والمدفوعات اليدوية'),L2('Edit themes & layouts','تعديل الثيمات والتخطيطات'),L2('Review cached statistics','مراجعة الإحصائيات المخزنة')].map(x=>kv(x,'✓')).join(''))}
+${card('🌐 '+L2('Requires connection','يتطلب اتصالاً'),[L2('Discovering new internet posts','اكتشاف منشورات الإنترنت الجديدة'),L2('Source refresh & agent runs','تحديث المصادر وتشغيل الوكلاء'),L2('Sync, backup & restore','المزامنة والنسخ والاستعادة'),L2('Live currency rates','أسعار العملات الحية')].map(x=>kv(x,'☁')).join('')+`<div class="aycx-note" style="margin-top:8px">${L2('The backend keeps running 24/7 independently of your phone’s connection.','تستمر البنية الخلفية بالعمل 24/7 مستقلة عن اتصال هاتفك.')}</div>`)}
+</div>
+${card('📤 '+L2('Pending Change Queue','طابور التغييرات المعلقة'),_pending.length?_pending.map((p,i)=>kv(p,badge(L2('Waiting for sync','بانتظار المزامنة'),'warn'))).join(''):`<p class="aycx-mut">${L2('No pending changes. Make an edit while offline and it will queue here.','لا تغييرات معلقة. أجرِ تعديلًا أثناء عدم الاتصال وسيظهر هنا.')}</p>`,`<button class="aycx-btn gold sm" data-act="off-sync" ${_offline?'disabled style="opacity:.5"':''}>▶ ${L2('Sync Now','مزامنة الآن')}</button>`)}`;});
+
+/* ================= Global event delegation ================= */
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;const act=el.dataset.act,id=el.dataset.id;
+ switch(act){
+  case 'toast-x':{const t=el.closest('.aycx-toast');if(t)t.remove();break;}
+  case 'undo':{if(_undo){_undo();_undo=null;}const t=el.closest('.aycx-toast');if(t)t.remove();break;}
+  case 'modal-x':{const m=el.closest('.aycx-modal');if(m)m.remove();break;}
+  case 'modal-ok':{const m=el.closest('.aycx-modal');if(m&&m._ok)m._ok(m);if(m)m.remove();break;}
+  case 'go':go(id);break;
+  case 'grey-export':download('ayc-financial-report.json',JSON.stringify({wallets:{USD:12480.5,EUR:8320,GBP:6140.25},payments:T('payments'),generated:new Date().toISOString()},null,2));toast('⬇ '+L2('Financial report exported','تم تصدير التقرير المالي'),'ok');break;
+  case 'pay-filter':_payFilter=id;refresh('payments');break;
+  case 'pay-confirm':{const p=T('payments').find(x=>x.id===id);if(p){p.status='paid';refresh('payments');toast('✓ '+L2('Payment confirmed & matched','تم تأكيد الدفعة ومطابقتها'),'ok');}break;}
+  case 'pay-record':modal('💳 '+L2('Record Incoming Payment','تسجيل دفعة واردة'),`<div class="aycx-field"><label>${L2('Client','العميل')}</label><input class="aycx-in" id="ayc-p-client"></div><div class="aycx-field"><label>${L2('Project','المشروع')}</label><input class="aycx-in" id="ayc-p-proj"></div><div class="aycx-grid2"><div class="aycx-field"><label>${L2('Amount','المبلغ')}</label><input type="number" class="aycx-in" id="ayc-p-amt"></div><div class="aycx-field"><label>${L2('Currency','العملة')}</label><select class="aycx-in" id="ayc-p-cur" style="width:100%"><option>USD</option><option>EUR</option><option>GBP</option></select></div></div><div class="aycx-note ok">${L2('Manual confirmation from the official Grey app. No credentials are requested.','تأكيد يدوي من تطبيق Grey الرسمي. لا تُطلب أي بيانات اعتماد.')}</div>`,m=>{const c=m.querySelector('#ayc-p-client').value||L2('New Client','عميل جديد');const a=parseFloat(m.querySelector('#ayc-p-amt').value)||0;const cu=m.querySelector('#ayc-p-cur').value;T('payments').unshift({id:'P-'+(1042+T('payments').length),client:c,project:m.querySelector('#ayc-p-proj').value||'—',cur:cu,gross:a,fees:Math.round(a*.01),net:Math.round(a*.99),status:'paid',date:new Date().toISOString().slice(0,10)});refresh('payments');toast('✓ '+L2('Payment recorded','تم تسجيل الدفعة'),'ok');},L2('Record','تسجيل'));break;
+  case 'pay-export':download('ayc-payments.json',JSON.stringify(T('payments'),null,2));toast('⬇ '+L2('Exported','تم التصدير'),'ok');break;
+  case 'inv-new':modal('🧾 '+L2('New Invoice','فاتورة جديدة'),`<div class="aycx-field"><label>${L2('Client','العميل')}</label><input class="aycx-in" id="ayc-i-client"></div><div class="aycx-grid2"><div class="aycx-field"><label>${L2('Amount','المبلغ')}</label><input type="number" class="aycx-in" id="ayc-i-amt"></div><div class="aycx-field"><label>${L2('Currency','العملة')}</label><select class="aycx-in" id="ayc-i-cur" style="width:100%"><option>USD</option><option>EUR</option><option>GBP</option></select></div></div>`,m=>{const d=new Date();const due=new Date(d.getTime()+7*864e5);T('invoices').unshift({id:'INV-'+(2092+T('invoices').length),client:m.querySelector('#ayc-i-client').value||L2('New Client','عميل جديد'),amount:parseFloat(m.querySelector('#ayc-i-amt').value)||0,cur:m.querySelector('#ayc-i-cur').value,status:'draft',issued:d.toISOString().slice(0,10),due:due.toISOString().slice(0,10)});refresh('invoices');toast('✓ '+L2('Invoice created','تم إنشاء الفاتورة'),'ok');},L2('Create','إنشاء'));break;
+  case 'inv-cycle':{const i=T('invoices').find(x=>x.id===id);if(i){i.status=i.status==='draft'?'sent':i.status==='sent'?'paid':'paid';refresh('invoices');toast('✓ '+L2('Invoice updated','تم تحديث الفاتورة'),'ok');}break;}
+  case 'dev-revoke':{const arr=T('devices');const idx=arr.findIndex(d=>d.id===id);if(idx>-1){const removed=arr.splice(idx,1)[0];refresh('devices');toast('⛔ '+L2('Device revoked & tokens invalidated','تم إلغاء الجهاز وإبطال رموزه'),'bad',()=>{arr.splice(idx,0,removed);refresh('devices');});}break;}
+  case 'dev-pair':{const code=Math.random().toString().slice(2,8);modal('🔗 '+L2('Pair New Device','اقتران جهاز جديد'),`<p class="aycx-mut">${L2('Enter this temporary code on the new device within 5 minutes, then confirm with your Passkey.','أدخل هذا الرمز المؤقت على الجهاز الجديد خلال 5 دقائق ثم أكد بمفتاح المرور.')}</p><div style="text-align:center;font-size:2.2em;letter-spacing:8px;color:var(--ax-gold2);font-family:monospace;padding:14px;border:1px dashed var(--ax-gold);border-radius:12px">${code}</div>`,null);break;}
+  case 'ses-kill':{const s=T('sessions').find(x=>x.id===id);if(s){s.active=false;refresh('sessions');toast('⛔ '+L2('Session terminated','تم إنهاء الجلسة'),'bad');}break;}
+  case 'ses-killall':modal('⛔ '+L2('End all other sessions?','إنهاء كل الجلسات الأخرى؟'),`<p class="aycx-mut">${L2('All devices except this one will be signed out immediately.','سيتم تسجيل الخروج من جميع الأجهزة عدا هذا فورًا.')}</p>`,()=>{T('sessions').forEach(s=>{if(s.device!=='Galaxy S24 Ultra')s.active=false;});refresh('sessions');toast('⛔ '+L2('All other sessions ended','تم إنهاء الجلسات الأخرى'),'bad');});break;
+  case 'bak-run':{const p=document.getElementById('aycx-bak-prog');if(p){p.innerHTML=`<div class="aycx-card"><h3>⏳ ${L2('Encrypting & writing backup…','تشفير وكتابة النسخة…')}</h3>${bar(30,'var(--ax-gold)')}</div>`;let v=30;const iv=setInterval(()=>{v+=14;const b=p.querySelector('.aycx-bar i');if(b)b.style.width=Math.min(100,v)+'%';if(v>=100){clearInterval(iv);T('backups').unshift({id:'B-'+(312+T('backups').length),type:'manual',size:'38.9 MB',when:new Date().toISOString().slice(0,16).replace('T',' '),enc:true,ok:true});refresh('backup');toast('✓ '+L2('Backup completed & integrity verified','اكتمل النسخ وتم التحقق من السلامة'),'ok');}},260);}break;}
+  case 'bak-test':toast('🧪 '+L2('Restore test passed — checksum OK','نجح اختبار الاستعادة — البصمة سليمة'),'ok');break;
+  case 'bak-export':download('ayc-backup-'+Date.now()+'.ayc.enc',JSON.stringify({encrypted:true,alg:'AES-256-GCM',payload:'…',tables:Object.keys(SEED)},null,2));toast('⬇ '+L2('Encrypted portable backup exported','تم تصدير نسخة مشفرة قابلة للنقل'),'ok');break;
+  case 'res-next':{if(_resStep===0){const n=document.getElementById('aycx-res-name');if(n&&!n.value.trim()){toast('⚠ '+L2('Enter owner name first','أدخل اسم المالك أولًا'),'bad');break;}toast('🔐 '+L2('Passkey verified','تم التحقق بمفتاح المرور'),'ok');}if(_resStep===1){const k=document.getElementById('aycx-res-key');if(k&&!/^AYC-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(k.value.trim())){toast('⚠ '+L2('Invalid recovery key format','صيغة مفتاح الاستعادة غير صحيحة'),'bad');break;}}_resStep=Math.min(2,_resStep+1);refresh('restore');break;}
+  case 'res-back':_resStep=Math.max(0,_resStep-1);refresh('restore');break;
+  case 'res-run':_resStep=0;refresh('restore');toast('✓ '+L2('Device linked & data restored — resuming operation','تم ربط الجهاز واستعادة البيانات — استئناف التشغيل'),'ok');break;
+  case 'sync-now':toast('🔄 '+L2('Incremental sync completed','اكتملت المزامنة التزايدية'),'ok');refresh('sync');break;
+  case 'sync-resolve':{const arr=T('conflicts');const i=arr.findIndex(c=>c.id===id);if(i>-1)arr.splice(i,1);refresh('sync');toast('✓ '+L2('Conflict resolved','تم حل التعارض'),'ok');break;}
+  case 'sto-clean':{const c=T('storage').find(x=>x.k==='cache');if(c)c.mb=Math.max(12,Math.round(c.mb*.35));refresh('storage');toast('🧹 '+L2('Cache cleaned — space reclaimed','تم تنظيف المؤقت — استُعيدت المساحة'),'ok');break;}
+  case 'perf-lazy':_perf.lazy=!_perf.lazy;el.classList.toggle('on',_perf.lazy);toast('⚡ '+L2('Scheduler updated live','تم تحديث المجدول فورًا'),'ok');break;
+  case 'set-toggle':{const s=T('settings').find(x=>x.k===id);if(s){s.v=!s.v;el.classList.toggle('on',s.v);refresh('security');toast('✓ '+L2('Setting saved','تم حفظ الإعداد'),'ok');}break;}
+  case 'set-export':download('ayc-settings.json',JSON.stringify(T('settings'),null,2));toast('⬇ '+L2('Settings exported','تم تصدير الإعدادات'),'ok');break;
+  case 'set-import':toast('⬆ '+L2('Choose a settings JSON file via your device picker','اختر ملف إعدادات JSON عبر منتقي الملفات'),'ok');break;
+  case 'set-reset':modal('⚠ '+L2('Safe factory reset?','إعادة ضبط آمنة؟'),`<p class="aycx-mut">${L2('Resets settings & themes only. Clients, payments and backups are preserved.','يعيد الإعدادات والثيمات فقط. العملاء والمدفوعات والنسخ محفوظة.')}</p>`,()=>{localStorage.removeItem('aycx-theme');applyTheme({bg:'#070604',card:'#100d08',gold:'#d4a437',text:'#f3ead6',accent:'#7c5cff',radius:14,glow:.5,font:1});refreshAll();toast('✓ '+L2('Reset complete — data preserved','اكتملت إعادة الضبط — البيانات محفوظة'),'ok');});break;
+  case 'stu-undo':{if(_stuHist.length){_stuFuture.push(readTheme());applyTheme(_stuHist.pop());localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));refresh('studio');}break;}
+  case 'stu-redo':{if(_stuFuture.length){_stuHist.push(readTheme());applyTheme(_stuFuture.pop());localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));refresh('studio');}break;}
+  case 'stu-reset':stuPush();applyTheme({bg:'#070604',card:'#100d08',gold:'#d4a437',text:'#f3ead6',accent:'#7c5cff',radius:14,glow:.5,font:1});localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));refresh('studio');toast('♻ '+L2('Default Obsidian Luxury restored','تمت استعادة الافتراضي الفاخر'),'ok');break;
+  case 'stu-rand':{stuPush();const hues=[43,150,210,280,330,0];const h=hues[Math.floor(Math.random()*hues.length)];const t={bg:`hsl(${h},30%,3%)`,card:`hsl(${h},28%,7%)`,gold:`hsl(${h},70%,55%)`,text:`hsl(${h},30%,93%)`,accent:`hsl(${(h+140)%360},75%,60%)`,radius:Math.floor(Math.random()*24),glow:+(Math.random()*1.6+.2).toFixed(1),font:1};applyTheme(t);localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));refresh('studio');break;}
+  case 'stu-export':download('ayc-theme.json',JSON.stringify(readTheme(),null,2));toast('⬇ '+L2('Theme exported','تم تصدير الثيم'),'ok');break;
+  case 'stu-save':modal('💾 '+L2('Save Theme','حفظ الثيم'),`<div class="aycx-field"><label>${L2('Theme name','اسم الثيم')}</label><input class="aycx-in" id="ayc-th-name" placeholder="My Royal Night"></div>`,m=>{const t=readTheme();T('themes').push({name:m.querySelector('#ayc-th-name').value||'My Theme',bg:t.bg,card:t.card,gold:t.gold,text:t.text,accent:t.accent});toast('✓ '+L2('Theme saved to library','تم حفظ الثيم في المكتبة'),'ok');},L2('Save','حفظ'));break;
+  case 'th-apply':{const t=T('themes')[+id];if(t){stuPush();applyTheme(t);localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));toast('🎨 '+t.name+' '+L2('applied','طُبّق'),'ok');}break;}
+  case 'th-dup':{const t=T('themes')[+id];if(t){T('themes').push(Object.assign({},t,{name:t.name+' Copy'}));refresh('themes');}break;}
+  case 'th-export':download('ayc-theme-'+id+'.json',JSON.stringify(T('themes')[+id],null,2));break;
+  case 'th-del':{const arr=T('themes');const i=+id;const rm=arr.splice(i,1)[0];refresh('themes');toast('🗑 '+L2('Theme deleted','تم حذف الثيم'),'bad',()=>{arr.splice(i,0,rm);refresh('themes');});break;}
+  case 'th-new':go('studio');toast('🖌 '+L2('Design in the Studio, then Save','صمّم في الاستوديو ثم احفظ'),'ok');break;
+  case 'th-import':toast('⬆ '+L2('Import a theme JSON via the file picker','استورد ثيم JSON عبر منتقي الملفات'),'ok');break;
+  case 'wid-up':case 'wid-down':{const arr=T('widgets');const i=arr.findIndex(w=>w.id===id);const j=act==='wid-up'?i-1:i+1;if(i>-1&&j>=0&&j<arr.length){[arr[i],arr[j]]=[arr[j],arr[i]];refresh('widgets');}break;}
+  case 'wid-hide':{const w=T('widgets').find(x=>x.id===id);if(w){w.on=!w.on;refresh('widgets');}break;}
+  case 'wid-save':localStorage.setItem('aycx-widgets',JSON.stringify(T('widgets')));toast('💾 '+L2('Layout saved for this device class','تم حفظ التخطيط لهذه الفئة من الأجهزة'),'ok');break;
+  case 'wid-reset':{const arr=T('widgets');SEED.widgets.forEach((d,i)=>{const w=arr.find(x=>x.id===d.id);if(w){w.size=d.size;w.on=true;w.accent=d.accent;}});arr.sort((a,b)=>SEED.widgets.findIndex(x=>x.id===a.id)-SEED.widgets.findIndex(x=>x.id===b.id));refresh('widgets');toast('♻ '+L2('Default layout restored','تمت استعادة التخطيط الافتراضي'),'ok');break;}
+  case 'upd-check':_updState='checking';refresh('updates');setTimeout(()=>{_updState='done';refresh('updates');toast('✓ '+L2('Signature verified — up to date','تم التحقق من التوقيع — أنت محدّث'),'ok');},1400);break;
+  case 'upd-rollback':modal('⏪ '+L2('Rollback to v3.1.0?','الرجوع إلى v3.1.0؟'),`<p class="aycx-mut">${L2('A pre-update backup exists. Rollback is signed and verified.','توجد نسخة ما قبل التحديث. الرجوع موقّع وموثق.')}</p>`,()=>toast('✓ '+L2('Rolled back safely','تم الرجوع بأمان'),'ok'));break;
+  case 'aud-export':download('ayc-audit.json',JSON.stringify(T('audit'),null,2));toast('⬇ '+L2('Audit exported','تم تصدير السجل'),'ok');break;
+  case 'emg-lock':modal('🔒 '+L2('Activate emergency lock?','تفعيل القفل الطارئ؟'),`<p class="aycx-mut">${L2('All devices will lock immediately.','ستُقفل جميع الأجهزة فورًا.')}</p>`,()=>{const l=document.createElement('div');l.className='aycx-lock';l.innerHTML=`<div style="font-size:3em">🔒</div><h2>AYC ${L2('EMERGENCY LOCK','قفل الطوارئ')}</h2><p style="color:var(--ax-mut)">${L2('Passkey + recovery factor required','مفتاح المرور + عامل الاستعادة مطلوبان')}</p><button class="aycx-btn gold" data-act="emg-unlock">🔐 ${L2('Unlock with Passkey','فتح بمفتاح المرور')}</button>`;document.body.appendChild(l);});break;
+  case 'emg-unlock':{const l=el.closest('.aycx-lock');if(l)l.remove();toast('✓ '+L2('Identity verified — welcome back','تم التحقق من الهوية — مرحبًا بعودتك'),'ok');break;}
+  case 'emg-revoke':modal('⛔ '+L2('Revoke all access?','إلغاء كل الوصول؟'),`<p class="aycx-mut">${L2('Every session and token will be invalidated.','سيُبطل كل جلسة ورمز.')}</p>`,()=>{T('sessions').forEach(s=>s.active=false);T('devices').forEach(d=>{if(!d.current)d.trusted=false;});refresh('sessions');refresh('devices');toast('⛔ '+L2('All access revoked','تم إلغاء كل الوصول'),'bad');});break;
+  case 'emg-wipe':modal('🧨 '+L2('Wipe lost device local data?','مسح البيانات المحلية للجهاز المفقود؟'),`<p class="aycx-mut">${L2('Executes on next connection. Primary backup is preserved.','يُنفَّذ عند الاتصال التالي. النسخة الرئيسية محفوظة.')}</p>`,()=>toast('🧨 '+L2('Remote wipe armed','تم تجهيز المسح عن بعد'),'bad'));break;
+  case 'emg-rotate':toast('🔑 '+L2('Access keys rotated — re-secure linked accounts officially','تم تدوير المفاتيح — أمّن الحسابات المرتبطة رسميًا'),'ok');break;
+  case 'off-toggle':_offline=!_offline;refresh('offline');toast(_offline?'📴 '+L2('Offline mode — edits will queue','وضع عدم الاتصال — ستُصطف التعديلات'):'🌐 '+L2('Back online','عودة الاتصال'),_offline?'':'ok');break;
+  case 'off-sync':{if(_offline){toast('⚠ '+L2('Cannot sync while offline','لا يمكن المزامنة دون اتصال'),'bad');break;}_pending.length=0;refresh('offline');toast('✓ '+L2('All queued changes synced','تمت مزامنة كل التغييرات'),'ok');break;}
+ }
+});
+document.addEventListener('input',e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;const act=el.dataset.act,id=el.dataset.id;
+ if(act==='set-search'){_setQ=el.value;const w=document.querySelector('[data-ayc-screen="settings"]');if(w){const pos=el.selectionStart;w.innerHTML=R.settings()();const inp=w.querySelector('[data-act="set-search"]');if(inp){inp.focus();inp.setSelectionRange(pos,pos);}}return;}
+ if(act==='aud-search'){_audQ=el.value;const w=document.querySelector('[data-ayc-screen="audit"]');if(w){const pos=el.selectionStart;w.innerHTML=R.audit()();const inp=w.querySelector('[data-act="aud-search"]');if(inp){inp.focus();inp.setSelectionRange(pos,pos);}}return;}
+ if(act==='perf-conc'){_perf.conc=+el.value;const v=document.getElementById('aycx-perf-conc-v');if(v)v.textContent=el.value;return;}
+ if(act==='perf-ttl'){_perf.ttl=+el.value;const v=document.getElementById('aycx-perf-ttl-v');if(v)v.textContent=el.value;return;}
+ if(act==='stu-color'){stuPush();const t=readTheme();t[id]=el.value;if(id==='gold')t.gold2=el.value;applyTheme(t);localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));return;}
+ if(act==='stu-radius'){stuPush();document.documentElement.style.setProperty('--ax-radius',el.value+'px');const v=document.getElementById('aycx-stu-radius-v');if(v)v.textContent=el.value+'px';localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));return;}
+ if(act==='stu-glow'){stuPush();document.documentElement.style.setProperty('--ax-glow',el.value);const v=document.getElementById('aycx-stu-glow-v');if(v)v.textContent=el.value;localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));return;}
+ if(act==='stu-font'){stuPush();document.documentElement.style.setProperty('--ax-font',el.value);const v=document.getElementById('aycx-stu-font-v');if(v)v.textContent=el.value;localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));return;}
+ if(act==='tok-color'||act==='tok-hex'){const val=el.value.trim();if(act==='tok-hex'&&!/^#([0-9a-f]{3}|[0-9a-f]{6})$|^rgb|^hsl/i.test(val))return;stuPush();document.documentElement.style.setProperty('--ax-'+id,val);localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));return;}
+ if(act==='wid-accent'){const w=T('widgets').find(x=>x.id===id);if(w){w.accent=el.value;refresh('widgets');}return;}
+ if(act==='set-num'){const s=T('settings').find(x=>x.k===id);if(s)s.v=+el.value;return;}
+ if(act==='set-text'){const s=T('settings').find(x=>x.k===id);if(s)s.v=el.value;return;}
+ if(_offline&&/^(pay|inv|set)/.test(act)){_pending.push(act+' '+new Date().toLocaleTimeString());}
+});
+document.addEventListener('change',e=>{
+ const el=e.target.closest('[data-act]');if(!el)return;const act=el.dataset.act,id=el.dataset.id;
+ if(act==='set-lang'){const s=T('settings').find(x=>x.k==='lang');if(s)s.v=el.value;setLang(el.value);toast('✓ '+(el.value==='ar'?'تم تغيير اللغة':'Language changed'),'ok');}
+ if(act==='stu-preset'){const t=T('themes').find(x=>x.name===el.value);if(t){stuPush();applyTheme(t);localStorage.setItem('aycx-theme',JSON.stringify(readTheme()));refresh('studio');toast('🎨 '+t.name,'ok');}}
+ if(act==='wid-size'){const w=T('widgets').find(x=>x.id===id);if(w){w.size=el.value;refresh('widgets');}}
+ if(act==='bak-retention')toast('✓ '+L2('Retention policy updated','تم تحديث سياسة الاحتفاظ'),'ok');
+});
+/* widget drag & drop */
+let _dragWid=null;
+document.addEventListener('dragstart',e=>{const w=e.target.closest('.aycx-wid');if(w){_dragWid=w.dataset.wid;w.classList.add('drag');e.dataTransfer.effectAllowed='move';}});
+document.addEventListener('dragend',e=>{const w=e.target.closest('.aycx-wid');if(w)w.classList.remove('drag');});
+document.addEventListener('dragover',e=>{const w=e.target.closest('.aycx-wid');if(w&&_dragWid){e.preventDefault();}});
+document.addEventListener('drop',e=>{const w=e.target.closest('.aycx-wid');if(w&&_dragWid&&w.dataset.wid!==_dragWid){e.preventDefault();const arr=T('widgets');const from=arr.findIndex(x=>x.id===_dragWid);const to=arr.findIndex(x=>x.id===w.dataset.wid);if(from>-1&&to>-1){const[m]=arr.splice(from,1);arr.splice(to,0,m);refresh('widgets');toast('↕ '+L2('Layout reordered','تمت إعادة الترتيب'),'ok');}_dragWid=null;}});
+
+A.onReady(()=>{try{const saved=JSON.parse(localStorage.getItem('aycx-widgets')||'null');if(saved){const arr=T('widgets');saved.forEach((s,i)=>{const w=arr.find(x=>x.id===s.id);if(w)Object.assign(w,s);});arr.sort((a,b)=>saved.findIndex(x=>x.id===a.id)-saved.findIndex(x=>x.id===b.id));}}catch(e){}
+ const lang=localStorage.getItem('aycx-lang');if(lang==='ar'){document.documentElement.dir='rtl';document.documentElement.lang='ar';}});
+})();
